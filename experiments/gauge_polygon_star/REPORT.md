@@ -31,7 +31,7 @@
 
 | 项 | 值 |
 |---|---|
-| Git SHA（交付时） | `39ef23326fef82a4eb707f8cdec130bc05301b56` |
+| Git SHA（代码基线） | `39ef23326fef82a4eb707f8cdec130bc05301b56`（此后仅有本报告文字与 SHA 字段的提交，无代码改动；`git log` 可查） |
 | Python / 框架 | 3.10.19 / torch 2.9.1+cu126 |
 | GPU | NVIDIA RTX 4070 (12 GB) |
 | conda 环境 | `E:\CondaEnvData\envs\GGMPC` |
