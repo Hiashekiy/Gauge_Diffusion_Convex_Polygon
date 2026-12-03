@@ -1,0 +1,25 @@
+{
+  "gauge_scaler": {
+    "mean": [
+      63.91128096288792,
+      63.65206345317274
+    ],
+    "std": [
+      35.442191733418454,
+      35.47996450454449
+    ]
+  },
+  "raw_scaler": {
+    "mean": [
+      63.892871968284204,
+      63.67295276233533
+    ],
+    "std": [
+      20.99440393333944,
+      21.11172788436709
+    ]
+  },
+  "fitted_on": "train split only",
+  "per_polygon": false,
+  "note": "global scaler, identical definition to the conditional experiment"
+}

@@ -1,0 +1,222 @@
+{
+  "git_sha": "42a21d42b932be093bcea1e9ed95cd533f524dd4",
+  "environment": {
+    "python": "3.10.19",
+    "executable": "E:\\CondaEnvData\\envs\\GGMPC\\python.exe",
+    "platform": "win32",
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "torch": "2.9.1+cu126",
+    "matplotlib": "3.10.7",
+    "pandas": "2.3.3",
+    "cuda_available": true,
+    "cuda_device": "NVIDIA GeForce RTX 4070",
+    "torch_cuda": "12.6"
+  },
+  "diffusion_variable": {
+    "name_in_code": "latent_vertices (dataset field) / z in geometry.gauge.Gauge",
+    "definition": "z = F_P^{-1}(p) = c + (p - c) / (1 - g_P(p - c))",
+    "shape_per_sample": [
+      10,
+      2
+    ],
+    "flattened_dim": 20,
+    "units": "canvas pixels (absolute coordinates, NOT centre-relative)",
+    "reference_point": "c = Chebyshev centre of the polygon (unchanged)"
+  },
+  "gauge_maps": {
+    "gauge": "g_P(v) = max_j (n_j . v) / d_j, d_j = b_j - n_j^T c",
+    "forward": "F_P(z) = c + (z - c) / (1 + g_P(z - c))",
+    "inverse": "F_P^{-1}(p) = c + (p - c) / (1 - g_P(p - c))",
+    "safety_theorem": "g_P(F_P(z) - c) = g/(1+g) < 1 for every finite z"
+  },
+  "scaler_protocol": "global CoordScaler fitted on the train split only (per experiment)",
+  "existing_conditional_models": [
+    {
+      "run": "gauge_s0_20261203_185414",
+      "method": "gauge",
+      "seed": 0,
+      "params_total": 9636628,
+      "best_val_loss": 0.051493394374847415,
+      "checkpoint_sha256": "78ffdceaf5f8bca0d3df453e2adbcf4d0c8e08a1b40ad8bea007ffbd0781bbbd",
+      "data_dim": 20,
+      "hidden": 512,
+      "n_blocks": 8,
+      "cond_dim": 256,
+      "pool_mode": "per_direction",
+      "abar_min": 0.001,
+      "scaler": {
+        "mean": [
+          64.08422152721057,
+          64.12049339426336
+        ],
+        "std": [
+          35.79013660424923,
+          35.73813801787281
+        ]
+      }
+    },
+    {
+      "run": "gauge_s1_20261203_185414",
+      "method": "gauge",
+      "seed": 1,
+      "params_total": 9636628,
+      "best_val_loss": 0.05126504302024841,
+      "checkpoint_sha256": "7d2e6c9aa14fb0daccfd78d4c0d3468fad9e67e0ac657c69c0a72545f513a299",
+      "data_dim": 20,
+      "hidden": 512,
+      "n_blocks": 8,
+      "cond_dim": 256,
+      "pool_mode": "per_direction",
+      "abar_min": 0.001,
+      "scaler": {
+        "mean": [
+          64.08422152721057,
+          64.12049339426336
+        ],
+        "std": [
+          35.79013660424923,
+          35.73813801787281
+        ]
+      }
+    },
+    {
+      "run": "gauge_s2_20261203_185414",
+      "method": "gauge",
+      "seed": 2,
+      "params_total": 9636628,
+      "best_val_loss": 0.05209922194480896,
+      "checkpoint_sha256": "64591258bad991fd6d054beeb2b132e8f24960d722b386a584a55eab540830b9",
+      "data_dim": 20,
+      "hidden": 512,
+      "n_blocks": 8,
+      "cond_dim": 256,
+      "pool_mode": "per_direction",
+      "abar_min": 0.001,
+      "scaler": {
+        "mean": [
+          64.08422152721057,
+          64.12049339426336
+        ],
+        "std": [
+          35.79013660424923,
+          35.73813801787281
+        ]
+      }
+    },
+    {
+      "run": "raw_s0_20261203_185414",
+      "method": "raw",
+      "seed": 0,
+      "params_total": 9636628,
+      "best_val_loss": 0.005202239006757736,
+      "checkpoint_sha256": "99f7f630123a54d291c989cc1821bdc8ff9cb48c9a76f4b91a351a81796d7de1",
+      "data_dim": 20,
+      "hidden": 512,
+      "n_blocks": 8,
+      "cond_dim": 256,
+      "pool_mode": "per_direction",
+      "abar_min": 0.001,
+      "scaler": {
+        "mean": [
+          64.07177303636618,
+          64.12978824881135
+        ],
+        "std": [
+          21.085508536242262,
+          21.081164046693512
+        ]
+      }
+    },
+    {
+      "run": "raw_s1_20261203_185414",
+      "method": "raw",
+      "seed": 1,
+      "params_total": 9636628,
+      "best_val_loss": 0.005267255753278732,
+      "checkpoint_sha256": "eb54e805aa3ed7790855bb70ec303d14f3977385a5b515e9105ce780a3764ba0",
+      "data_dim": 20,
+      "hidden": 512,
+      "n_blocks": 8,
+      "cond_dim": 256,
+      "pool_mode": "per_direction",
+      "abar_min": 0.001,
+      "scaler": {
+        "mean": [
+          64.07177303636618,
+          64.12978824881135
+        ],
+        "std": [
+          21.085508536242262,
+          21.081164046693512
+        ]
+      }
+    },
+    {
+      "run": "raw_s2_20261203_185414",
+      "method": "raw",
+      "seed": 2,
+      "params_total": 9636628,
+      "best_val_loss": 0.0040308494120836254,
+      "checkpoint_sha256": "3baeb2bd052c443a7719c99ce756d0a050f58b44285fe92be5e990b65620d4e6",
+      "data_dim": 20,
+      "hidden": 512,
+      "n_blocks": 8,
+      "cond_dim": 256,
+      "pool_mode": "per_direction",
+      "abar_min": 0.001,
+      "scaler": {
+        "mean": [
+          64.07177303636618,
+          64.12978824881135
+        ],
+        "std": [
+          21.085508536242262,
+          21.081164046693512
+        ]
+      }
+    }
+  ],
+  "existing_dataset": {
+    "dir": "outputs\\gauge_polygon_star\\data\\dataset_20261203_181659",
+    "fields": [
+      "aspect_ratio",
+      "edge_bias",
+      "edge_count",
+      "gauge_center",
+      "generator",
+      "halfspace_d",
+      "halfspace_normals",
+      "halfspace_offsets",
+      "iid_like",
+      "inradius",
+      "irregularity",
+      "latent_vertices",
+      "max_latent_norm",
+      "min_boundary_margin",
+      "min_gauge_complement",
+      "outer_radius",
+      "polygon_area",
+      "polygon_vertices",
+      "profile",
+      "sample_id",
+      "seed",
+      "shear_draw",
+      "star_area",
+      "star_controls",
+      "star_vertices",
+      "tau"
+    ],
+    "latent_vertices_shape": [
+      20000,
+      10,
+      2
+    ],
+    "has_polygon_id": false,
+    "n_train": 20000
+  },
+  "polygon_grouping_feasibility": {
+    "verdict": "the existing dataset has exactly one (theta, alpha) per polygon, so polygon-disjoint splits are vacuous there",
+    "action": "a new dataset is generated with several (theta, alpha) per polygon"
+  }
+}

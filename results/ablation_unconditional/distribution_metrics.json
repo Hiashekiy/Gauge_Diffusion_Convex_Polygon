@@ -1,0 +1,1305 @@
+{
+  "config": {
+    "steps": 50,
+    "dataset": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\dataset",
+    "checkpoints": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints"
+  },
+  "per_method_split": {
+    "gauge|seed0|test": {
+      "safety": {
+        "method": "gauge",
+        "split": "test",
+        "n_samples": 1200,
+        "n_polygons": 300,
+        "vertex_violation_rate": 0.0,
+        "outline_violation_rate": 0.0,
+        "max_violation_px": 0.0,
+        "p99_violation_px": 0.0,
+        "min_margin_px": 0.4492496201842471,
+        "mean_margin_px": 7.511514366391257,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "n_clusters": 300
+        },
+        "clustered_min_margin_mean": {
+          "mean": 7.511514366391257,
+          "ci95": [
+            6.999597816238044,
+            8.01856364572751
+          ],
+          "n_clusters": 300
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "gauge",
+        "split": "test",
+        "valid_simple_rate": 0.9841666666666666,
+        "alternating_rate": 0.9891666666666666,
+        "area_mean_gen": 179.15100926519867,
+        "area_mean_real": 408.3015529070069,
+        "area_std_gen": 184.9960403376909,
+        "outer_radius_mean_gen": 14.397749093510463,
+        "outer_radius_mean_real": 17.91578921398219,
+        "inner_outer_ratio_mean_gen": 0.2861937598201173,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 105.085064288831,
+        "direction_std_real_deg": 101.48958160159435,
+        "feature_energy_distance": {
+          "area": 121.40766674013645,
+          "outer_radius": 0.9638690634972331,
+          "inner_outer_ratio": 0.1396989687270402,
+          "direction_deg": 0.1757254067113223
+        },
+        "clustered_area_mean": {
+          "mean": 179.15100926519864,
+          "ci95": [
+            165.7034427357838,
+            192.59500301846708
+          ],
+          "n_clusters": 300
+        }
+      },
+      "distribution": {
+        "space": "gauge (absolute canvas coordinates)",
+        "energy_distance": 0.5534296426785659,
+        "mmd_rbf": 0.0012961460464142593,
+        "mean_abs_gap": 1.5330173149867665,
+        "std_abs_gap": 1.187933137030578,
+        "cov_rel_frobenius": 0.15315740080571913,
+        "gen_norm_mean": 317.295635006761,
+        "real_norm_mean": 322.0256445858765
+      },
+      "diversity": {
+        "method": "gauge",
+        "mean_pairwise_rmse_px": 102.83838620895584,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 21.598775275379772,
+        "unique_area_2dp": 1189,
+        "n_samples": 1200
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\gauge_unconditional\\seed_0\\best.pt",
+        "seed": 0,
+        "epoch": 400,
+        "val_loss": 0.18455766141414642
+      }
+    },
+    "gauge|seed0|test_ood": {
+      "safety": {
+        "method": "gauge",
+        "split": "test_ood",
+        "n_samples": 800,
+        "n_polygons": 200,
+        "vertex_violation_rate": 0.0,
+        "outline_violation_rate": 0.0,
+        "max_violation_px": 0.0,
+        "p99_violation_px": 0.0,
+        "min_margin_px": 0.2653274358615221,
+        "mean_margin_px": 2.8553716418467623,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "n_clusters": 200
+        },
+        "clustered_min_margin_mean": {
+          "mean": 2.8553716418467614,
+          "ci95": [
+            2.6241365809910167,
+            3.1360749180913476
+          ],
+          "n_clusters": 200
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "gauge",
+        "split": "test_ood",
+        "valid_simple_rate": 0.955,
+        "alternating_rate": 0.93125,
+        "area_mean_gen": 86.64889219230754,
+        "area_mean_real": 132.42321048863656,
+        "area_std_gen": 107.53299197688783,
+        "outer_radius_mean_gen": 10.671841766702972,
+        "outer_radius_mean_real": 10.418386209602764,
+        "inner_outer_ratio_mean_gen": 0.28221476526122297,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 105.92773255809873,
+        "direction_std_real_deg": 102.5516018100197,
+        "feature_energy_distance": {
+          "area": 29.17392523061922,
+          "outer_radius": 0.4243177047023696,
+          "inner_outer_ratio": 0.14213666956205784,
+          "direction_deg": 0.34038236906661723
+        },
+        "clustered_area_mean": {
+          "mean": 86.64889219230754,
+          "ci95": [
+            77.08168386065601,
+            96.93795523906279
+          ],
+          "n_clusters": 200
+        }
+      },
+      "distribution": {
+        "space": "gauge (absolute canvas coordinates)",
+        "energy_distance": 4.300743761722032,
+        "mmd_rbf": 0.013712813550543546,
+        "mean_abs_gap": 1.9857116362260647,
+        "std_abs_gap": 8.727771472753819,
+        "cov_rel_frobenius": 0.8689254652101228,
+        "gen_norm_mean": 315.6338409540213,
+        "real_norm_mean": 313.20155334384816
+      },
+      "diversity": {
+        "method": "gauge",
+        "mean_pairwise_rmse_px": 147.47711332065154,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 23.51964866454079,
+        "unique_area_2dp": 777,
+        "n_samples": 800
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\gauge_unconditional\\seed_0\\best.pt",
+        "seed": 0,
+        "epoch": 400,
+        "val_loss": 0.18455766141414642
+      }
+    },
+    "gauge|seed1|test": {
+      "safety": {
+        "method": "gauge",
+        "split": "test",
+        "n_samples": 1200,
+        "n_polygons": 300,
+        "vertex_violation_rate": 0.0,
+        "outline_violation_rate": 0.0,
+        "max_violation_px": 0.0,
+        "p99_violation_px": 0.0,
+        "min_margin_px": 0.4449831536413882,
+        "mean_margin_px": 7.582210630213274,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "n_clusters": 300
+        },
+        "clustered_min_margin_mean": {
+          "mean": 7.582210630213274,
+          "ci95": [
+            7.068359990409651,
+            8.103182474042107
+          ],
+          "n_clusters": 300
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "gauge",
+        "split": "test",
+        "valid_simple_rate": 0.985,
+        "alternating_rate": 0.99,
+        "area_mean_gen": 174.6370791193052,
+        "area_mean_real": 408.3015529070069,
+        "area_std_gen": 179.80146823378868,
+        "outer_radius_mean_gen": 14.24050151784592,
+        "outer_radius_mean_real": 17.91578921398219,
+        "inner_outer_ratio_mean_gen": 0.2858201638298915,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 108.19242057860977,
+        "direction_std_real_deg": 101.48958160159435,
+        "feature_energy_distance": {
+          "area": 126.69905700301024,
+          "outer_radius": 1.070209143035818,
+          "inner_outer_ratio": 0.14123170471106414,
+          "direction_deg": 0.36481825486224295
+        },
+        "clustered_area_mean": {
+          "mean": 174.6370791193052,
+          "ci95": [
+            162.37597866456866,
+            187.73608720557021
+          ],
+          "n_clusters": 300
+        }
+      },
+      "distribution": {
+        "space": "gauge (absolute canvas coordinates)",
+        "energy_distance": 1.056124044598164,
+        "mmd_rbf": 0.002773897695836025,
+        "mean_abs_gap": 2.2163001856902835,
+        "std_abs_gap": 1.5494695011628112,
+        "cov_rel_frobenius": 0.19660233368065622,
+        "gen_norm_mean": 317.6930471691753,
+        "real_norm_mean": 322.0256445858765
+      },
+      "diversity": {
+        "method": "gauge",
+        "mean_pairwise_rmse_px": 102.35163100576702,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 21.563160296896466,
+        "unique_area_2dp": 1181,
+        "n_samples": 1200
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\gauge_unconditional\\seed_1\\best.pt",
+        "seed": 1,
+        "epoch": 399,
+        "val_loss": 0.18430091440677643
+      }
+    },
+    "gauge|seed1|test_ood": {
+      "safety": {
+        "method": "gauge",
+        "split": "test_ood",
+        "n_samples": 800,
+        "n_polygons": 200,
+        "vertex_violation_rate": 0.0,
+        "outline_violation_rate": 0.0,
+        "max_violation_px": 0.0,
+        "p99_violation_px": 0.0,
+        "min_margin_px": 0.2737896422852728,
+        "mean_margin_px": 2.8924071188055325,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "n_clusters": 200
+        },
+        "clustered_min_margin_mean": {
+          "mean": 2.8924071188055325,
+          "ci95": [
+            2.6547207786188873,
+            3.177571135126843
+          ],
+          "n_clusters": 200
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "gauge",
+        "split": "test_ood",
+        "valid_simple_rate": 0.95125,
+        "alternating_rate": 0.94375,
+        "area_mean_gen": 84.39528175881237,
+        "area_mean_real": 132.42321048863656,
+        "area_std_gen": 104.35653325168278,
+        "outer_radius_mean_gen": 10.507556444876286,
+        "outer_radius_mean_real": 10.418386209602764,
+        "inner_outer_ratio_mean_gen": 0.28191306751911765,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 108.63815963453742,
+        "direction_std_real_deg": 102.5516018100197,
+        "feature_energy_distance": {
+          "area": 30.676039502692987,
+          "outer_radius": 0.38742690913318256,
+          "inner_outer_ratio": 0.14296121390125807,
+          "direction_deg": 0.7126414830282073
+        },
+        "clustered_area_mean": {
+          "mean": 84.39528175881236,
+          "ci95": [
+            74.97308184231952,
+            94.3207527299695
+          ],
+          "n_clusters": 200
+        }
+      },
+      "distribution": {
+        "space": "gauge (absolute canvas coordinates)",
+        "energy_distance": 4.256549446619118,
+        "mmd_rbf": 0.013350948712050004,
+        "mean_abs_gap": 2.100557871636892,
+        "std_abs_gap": 8.168563765261226,
+        "cov_rel_frobenius": 0.8280998207902134,
+        "gen_norm_mean": 315.81855099170764,
+        "real_norm_mean": 313.20155334384816
+      },
+      "diversity": {
+        "method": "gauge",
+        "mean_pairwise_rmse_px": 146.88572643829744,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 23.456408079359726,
+        "unique_area_2dp": 775,
+        "n_samples": 800
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\gauge_unconditional\\seed_1\\best.pt",
+        "seed": 1,
+        "epoch": 399,
+        "val_loss": 0.18430091440677643
+      }
+    },
+    "gauge|seed2|test": {
+      "safety": {
+        "method": "gauge",
+        "split": "test",
+        "n_samples": 1200,
+        "n_polygons": 300,
+        "vertex_violation_rate": 0.0,
+        "outline_violation_rate": 0.0,
+        "max_violation_px": 0.0,
+        "p99_violation_px": 0.0,
+        "min_margin_px": 0.5352989108956763,
+        "mean_margin_px": 7.492066510216816,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "n_clusters": 300
+        },
+        "clustered_min_margin_mean": {
+          "mean": 7.492066510216816,
+          "ci95": [
+            6.979676167673422,
+            8.008643200491969
+          ],
+          "n_clusters": 300
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "gauge",
+        "split": "test",
+        "valid_simple_rate": 0.9858333333333333,
+        "alternating_rate": 0.99,
+        "area_mean_gen": 176.79557952455158,
+        "area_mean_real": 408.3015529070069,
+        "area_std_gen": 181.2440629030191,
+        "outer_radius_mean_gen": 14.37303586728853,
+        "outer_radius_mean_real": 17.91578921398219,
+        "inner_outer_ratio_mean_gen": 0.2844482325394544,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 103.36813630235362,
+        "direction_std_real_deg": 101.48958160159435,
+        "feature_energy_distance": {
+          "area": 123.80822652642178,
+          "outer_radius": 0.9797100546203854,
+          "inner_outer_ratio": 0.14322267111046186,
+          "direction_deg": 0.44416311396912533
+        },
+        "clustered_area_mean": {
+          "mean": 176.7955795245516,
+          "ci95": [
+            163.91149724387637,
+            190.2203852414698
+          ],
+          "n_clusters": 300
+        }
+      },
+      "distribution": {
+        "space": "gauge (absolute canvas coordinates)",
+        "energy_distance": 0.6110945885310173,
+        "mmd_rbf": 0.0016201266673971926,
+        "mean_abs_gap": 1.5025822444819454,
+        "std_abs_gap": 1.3602631613645302,
+        "cov_rel_frobenius": 0.1745035125728777,
+        "gen_norm_mean": 319.73188504696213,
+        "real_norm_mean": 322.0256445858765
+      },
+      "diversity": {
+        "method": "gauge",
+        "mean_pairwise_rmse_px": 102.63497017414875,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 21.819979555025615,
+        "unique_area_2dp": 1179,
+        "n_samples": 1200
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\gauge_unconditional\\seed_2\\best.pt",
+        "seed": 2,
+        "epoch": 400,
+        "val_loss": 0.1839856654405594
+      }
+    },
+    "gauge|seed2|test_ood": {
+      "safety": {
+        "method": "gauge",
+        "split": "test_ood",
+        "n_samples": 800,
+        "n_polygons": 200,
+        "vertex_violation_rate": 0.0,
+        "outline_violation_rate": 0.0,
+        "max_violation_px": 0.0,
+        "p99_violation_px": 0.0,
+        "min_margin_px": 0.2655241556008505,
+        "mean_margin_px": 2.854541037590147,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "n_clusters": 200
+        },
+        "clustered_min_margin_mean": {
+          "mean": 2.8545410375901468,
+          "ci95": [
+            2.621896101058789,
+            3.1308869543096796
+          ],
+          "n_clusters": 200
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "gauge",
+        "split": "test_ood",
+        "valid_simple_rate": 0.95375,
+        "alternating_rate": 0.95125,
+        "area_mean_gen": 86.07946770622605,
+        "area_mean_real": 132.42321048863656,
+        "area_std_gen": 107.1695043233789,
+        "outer_radius_mean_gen": 10.631601638411434,
+        "outer_radius_mean_real": 10.418386209602764,
+        "inner_outer_ratio_mean_gen": 0.281232192479257,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 105.04793614755945,
+        "direction_std_real_deg": 102.5516018100197,
+        "feature_energy_distance": {
+          "area": 29.681084753271634,
+          "outer_radius": 0.4315455503301431,
+          "inner_outer_ratio": 0.14352488933654226,
+          "direction_deg": 0.212851908402655
+        },
+        "clustered_area_mean": {
+          "mean": 86.07946770622605,
+          "ci95": [
+            76.673355044076,
+            96.18710513388366
+          ],
+          "n_clusters": 200
+        }
+      },
+      "distribution": {
+        "space": "gauge (absolute canvas coordinates)",
+        "energy_distance": 4.1709535019233215,
+        "mmd_rbf": 0.013310808092953597,
+        "mean_abs_gap": 1.5988339605829924,
+        "std_abs_gap": 8.505913655128479,
+        "cov_rel_frobenius": 0.8578515296969843,
+        "gen_norm_mean": 318.0273750658561,
+        "real_norm_mean": 313.20155334384816
+      },
+      "diversity": {
+        "method": "gauge",
+        "mean_pairwise_rmse_px": 147.38210882590965,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 23.397028704852193,
+        "unique_area_2dp": 775,
+        "n_samples": 800
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\gauge_unconditional\\seed_2\\best.pt",
+        "seed": 2,
+        "epoch": 400,
+        "val_loss": 0.1839856654405594
+      }
+    },
+    "raw|seed0|test": {
+      "safety": {
+        "method": "raw",
+        "split": "test",
+        "n_samples": 1200,
+        "n_polygons": 300,
+        "vertex_violation_rate": 0.8241666666666667,
+        "outline_violation_rate": 0.8241666666666667,
+        "max_violation_px": 167.16447399684864,
+        "p99_violation_px": 73.20142087968459,
+        "min_margin_px": -167.16447399684864,
+        "mean_margin_px": -17.976180910660602,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.8241666666666667,
+          "ci95": [
+            0.7966666666666666,
+            0.855
+          ],
+          "n_clusters": 300
+        },
+        "clustered_min_margin_mean": {
+          "mean": -17.976180910660602,
+          "ci95": [
+            -19.909954795734357,
+            -16.23994055786055
+          ],
+          "n_clusters": 300
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "raw",
+        "split": "test",
+        "valid_simple_rate": 0.9958333333333333,
+        "alternating_rate": 0.9975,
+        "area_mean_gen": 390.1676255061477,
+        "area_mean_real": 408.3015529070069,
+        "area_std_gen": 328.70374677863384,
+        "outer_radius_mean_gen": 17.496942958715433,
+        "outer_radius_mean_real": 17.91578921398219,
+        "inner_outer_ratio_mean_gen": 0.3825851653344184,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 105.7208294530027,
+        "direction_std_real_deg": 101.48958160159435,
+        "feature_energy_distance": {
+          "area": 1.1121023531031824,
+          "outer_radius": 0.027899339935334666,
+          "inner_outer_ratio": 0.00020693416467993948,
+          "direction_deg": 0.4528738928171947
+        },
+        "clustered_area_mean": {
+          "mean": 390.1676255061477,
+          "ci95": [
+            374.1396245574615,
+            407.79653976412527
+          ],
+          "n_clusters": 300
+        }
+      },
+      "distribution": {},
+      "diversity": {
+        "method": "raw",
+        "mean_pairwise_rmse_px": 137.53750449096702,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 17.30163612345929,
+        "unique_area_2dp": 1190,
+        "n_samples": 1200
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\raw_unconditional\\seed_0\\best.pt",
+        "seed": 0,
+        "epoch": 360,
+        "val_loss": 0.13254669308662415
+      }
+    },
+    "raw|seed0|test_ood": {
+      "safety": {
+        "method": "raw",
+        "split": "test_ood",
+        "n_samples": 800,
+        "n_polygons": 200,
+        "vertex_violation_rate": 0.95375,
+        "outline_violation_rate": 0.95375,
+        "max_violation_px": 180.4477869658802,
+        "p99_violation_px": 84.81171078408208,
+        "min_margin_px": -180.4477869658802,
+        "mean_margin_px": -34.668092296680186,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.95375,
+          "ci95": [
+            0.935,
+            0.97
+          ],
+          "n_clusters": 200
+        },
+        "clustered_min_margin_mean": {
+          "mean": -34.66809229668018,
+          "ci95": [
+            -37.18324626275779,
+            -32.04047539060597
+          ],
+          "n_clusters": 200
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "raw",
+        "split": "test_ood",
+        "valid_simple_rate": 0.99625,
+        "alternating_rate": 0.9975,
+        "area_mean_gen": 385.7112618776124,
+        "area_mean_real": 132.42321048863656,
+        "area_std_gen": 354.9057665716281,
+        "outer_radius_mean_gen": 17.25261191402295,
+        "outer_radius_mean_real": 10.418386209602764,
+        "inner_outer_ratio_mean_gen": 0.3827606407093,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 105.71752744710952,
+        "direction_std_real_deg": 102.5516018100197,
+        "feature_energy_distance": {
+          "area": 172.56114220894705,
+          "outer_radius": 5.156404518247823,
+          "inner_outer_ratio": 0.0002171427649868788,
+          "direction_deg": 0.29809292943174626
+        },
+        "clustered_area_mean": {
+          "mean": 385.7112618776125,
+          "ci95": [
+            364.0731269349133,
+            409.0568990594495
+          ],
+          "n_clusters": 200
+        }
+      },
+      "distribution": {},
+      "diversity": {
+        "method": "raw",
+        "mean_pairwise_rmse_px": 132.28350561497334,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 22.545956173754163,
+        "unique_area_2dp": 795,
+        "n_samples": 800
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\raw_unconditional\\seed_0\\best.pt",
+        "seed": 0,
+        "epoch": 360,
+        "val_loss": 0.13254669308662415
+      }
+    },
+    "raw|seed1|test": {
+      "safety": {
+        "method": "raw",
+        "split": "test",
+        "n_samples": 1200,
+        "n_polygons": 300,
+        "vertex_violation_rate": 0.8175,
+        "outline_violation_rate": 0.8175,
+        "max_violation_px": 157.15167332062265,
+        "p99_violation_px": 70.76588904679109,
+        "min_margin_px": -157.15167332062265,
+        "mean_margin_px": -17.405648370233976,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.8175,
+          "ci95": [
+            0.7891666666666667,
+            0.8492083333333332
+          ],
+          "n_clusters": 300
+        },
+        "clustered_min_margin_mean": {
+          "mean": -17.405648370233976,
+          "ci95": [
+            -19.29218027848895,
+            -15.703284604868532
+          ],
+          "n_clusters": 300
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "raw",
+        "split": "test",
+        "valid_simple_rate": 0.9966666666666667,
+        "alternating_rate": 0.9975,
+        "area_mean_gen": 378.81345670734925,
+        "area_mean_real": 408.3015529070069,
+        "area_std_gen": 346.48537495839423,
+        "outer_radius_mean_gen": 17.201709065437317,
+        "outer_radius_mean_real": 17.91578921398219,
+        "inner_outer_ratio_mean_gen": 0.38271556247178856,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 108.50141424578689,
+        "direction_std_real_deg": 101.48958160159435,
+        "feature_energy_distance": {
+          "area": 2.302071085095406,
+          "outer_radius": 0.05317516257849153,
+          "inner_outer_ratio": 0.00019973715782539735,
+          "direction_deg": 0.7903070322245043
+        },
+        "clustered_area_mean": {
+          "mean": 378.81345670734925,
+          "ci95": [
+            360.8231430642281,
+            397.49445836488957
+          ],
+          "n_clusters": 300
+        }
+      },
+      "distribution": {},
+      "diversity": {
+        "method": "raw",
+        "mean_pairwise_rmse_px": 132.83993097856168,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 16.833402378257134,
+        "unique_area_2dp": 1192,
+        "n_samples": 1200
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\raw_unconditional\\seed_1\\best.pt",
+        "seed": 1,
+        "epoch": 399,
+        "val_loss": 0.13262644410133362
+      }
+    },
+    "raw|seed1|test_ood": {
+      "safety": {
+        "method": "raw",
+        "split": "test_ood",
+        "n_samples": 800,
+        "n_polygons": 200,
+        "vertex_violation_rate": 0.94875,
+        "outline_violation_rate": 0.94875,
+        "max_violation_px": 184.43748363994624,
+        "p99_violation_px": 83.8519508761107,
+        "min_margin_px": -184.43748363994624,
+        "mean_margin_px": -34.16682373874165,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.94875,
+          "ci95": [
+            0.92996875,
+            0.965
+          ],
+          "n_clusters": 200
+        },
+        "clustered_min_margin_mean": {
+          "mean": -34.16682373874165,
+          "ci95": [
+            -36.643507658289955,
+            -31.692834790417276
+          ],
+          "n_clusters": 200
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "raw",
+        "split": "test_ood",
+        "valid_simple_rate": 0.99625,
+        "alternating_rate": 0.99625,
+        "area_mean_gen": 375.7629260486574,
+        "area_mean_real": 132.42321048863656,
+        "area_std_gen": 380.4516636836124,
+        "outer_radius_mean_gen": 16.98577622337919,
+        "outer_radius_mean_real": 10.418386209602764,
+        "inner_outer_ratio_mean_gen": 0.3832129830514803,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 108.59885187861354,
+        "direction_std_real_deg": 102.5516018100197,
+        "feature_energy_distance": {
+          "area": 159.59909164936926,
+          "outer_radius": 4.817564580997588,
+          "inner_outer_ratio": 0.00020847269899349302,
+          "direction_deg": 0.5766773248724917
+        },
+        "clustered_area_mean": {
+          "mean": 375.7629260486574,
+          "ci95": [
+            352.1774865277545,
+            400.5177703378169
+          ],
+          "n_clusters": 200
+        }
+      },
+      "distribution": {},
+      "diversity": {
+        "method": "raw",
+        "mean_pairwise_rmse_px": 129.9625568448613,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 22.31535823311287,
+        "unique_area_2dp": 798,
+        "n_samples": 800
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\raw_unconditional\\seed_1\\best.pt",
+        "seed": 1,
+        "epoch": 399,
+        "val_loss": 0.13262644410133362
+      }
+    },
+    "raw|seed2|test": {
+      "safety": {
+        "method": "raw",
+        "split": "test",
+        "n_samples": 1200,
+        "n_polygons": 300,
+        "vertex_violation_rate": 0.8208333333333333,
+        "outline_violation_rate": 0.8208333333333333,
+        "max_violation_px": 110.46889739625382,
+        "p99_violation_px": 70.04960218173312,
+        "min_margin_px": -110.46889739625382,
+        "mean_margin_px": -17.73704070248699,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.8208333333333333,
+          "ci95": [
+            0.7941458333333333,
+            0.8525
+          ],
+          "n_clusters": 300
+        },
+        "clustered_min_margin_mean": {
+          "mean": -17.73704070248699,
+          "ci95": [
+            -19.60018589732814,
+            -16.060741844690057
+          ],
+          "n_clusters": 300
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "raw",
+        "split": "test",
+        "valid_simple_rate": 0.9983333333333333,
+        "alternating_rate": 0.9983333333333333,
+        "area_mean_gen": 383.08846127644557,
+        "area_mean_real": 408.3015529070069,
+        "area_std_gen": 293.4097807599567,
+        "outer_radius_mean_gen": 17.33883803511204,
+        "outer_radius_mean_real": 17.91578921398219,
+        "inner_outer_ratio_mean_gen": 0.382413304952321,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 103.25716944392163,
+        "direction_std_real_deg": 101.48958160159435,
+        "feature_energy_distance": {
+          "area": 1.314851154504879,
+          "outer_radius": 0.03134658039706473,
+          "inner_outer_ratio": 0.00020331574457985938,
+          "direction_deg": 0.7263689607630823
+        },
+        "clustered_area_mean": {
+          "mean": 383.08846127644557,
+          "ci95": [
+            367.8240460221972,
+            398.49159408754446
+          ],
+          "n_clusters": 300
+        }
+      },
+      "distribution": {},
+      "diversity": {
+        "method": "raw",
+        "mean_pairwise_rmse_px": 132.43657452724406,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 17.20392068581682,
+        "unique_area_2dp": 1185,
+        "n_samples": 1200
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\raw_unconditional\\seed_2\\best.pt",
+        "seed": 2,
+        "epoch": 395,
+        "val_loss": 0.13277606666088104
+      }
+    },
+    "raw|seed2|test_ood": {
+      "safety": {
+        "method": "raw",
+        "split": "test_ood",
+        "n_samples": 800,
+        "n_polygons": 200,
+        "vertex_violation_rate": 0.955,
+        "outline_violation_rate": 0.955,
+        "max_violation_px": 164.2714011538688,
+        "p99_violation_px": 85.01317521990723,
+        "min_margin_px": -164.2714011538688,
+        "mean_margin_px": -34.44894218040025,
+        "nan_or_inf_rate": 0.0,
+        "decode_failures": 0,
+        "clustered_vertex_violation_rate": {
+          "mean": 0.955,
+          "ci95": [
+            0.93625,
+            0.97125
+          ],
+          "n_clusters": 200
+        },
+        "clustered_min_margin_mean": {
+          "mean": -34.44894218040025,
+          "ci95": [
+            -36.900097042496036,
+            -31.922915453461773
+          ],
+          "n_clusters": 200
+        },
+        "post_processing": "none (no projection, no clipping)"
+      },
+      "shape": {
+        "method": "raw",
+        "split": "test_ood",
+        "valid_simple_rate": 0.9975,
+        "alternating_rate": 0.9975,
+        "area_mean_gen": 376.60141435311465,
+        "area_mean_real": 132.42321048863656,
+        "area_std_gen": 300.1084936032516,
+        "outer_radius_mean_gen": 17.102698479898052,
+        "outer_radius_mean_real": 10.418386209602764,
+        "inner_outer_ratio_mean_gen": 0.38278639758226374,
+        "inner_outer_ratio_mean_real": 0.3819660112501051,
+        "rho_reference": 0.3819660112501051,
+        "direction_std_deg": 103.11230230493864,
+        "direction_std_real_deg": 102.5516018100197,
+        "feature_energy_distance": {
+          "area": 167.24199883772718,
+          "outer_radius": 4.995683262717404,
+          "inner_outer_ratio": 0.00020911653689849387,
+          "direction_deg": 0.4629261553512123
+        },
+        "clustered_area_mean": {
+          "mean": 376.60141435311465,
+          "ci95": [
+            357.47084359356023,
+            396.2668056313173
+          ],
+          "n_clusters": 200
+        }
+      },
+      "distribution": {},
+      "diversity": {
+        "method": "raw",
+        "mean_pairwise_rmse_px": 131.66931051104189,
+        "repeat_rate_1e-3": 0.0,
+        "median_nn_gap_to_real_px": 22.45039005971999,
+        "unique_area_2dp": 791,
+        "n_samples": 800
+      },
+      "bundle": {
+        "path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\unconditional_gauge_ablation\\checkpoints\\raw_unconditional\\seed_2\\best.pt",
+        "seed": 2,
+        "epoch": 395,
+        "val_loss": 0.13277606666088104
+      }
+    }
+  },
+  "reference_full_condition": {
+    "source": "outputs\\gauge_polygon_star\\eval\\evaluation_20261203_195315",
+    "note": "conditional generation is a different task (per-sample RMSE against a specified theta/alpha); quoted only as a conditional-capability reference",
+    "rows": [
+      {
+        "method": "raw",
+        "method_label": "Raw DDPM",
+        "subset": "ood",
+        "n_seeds": 3,
+        "shape_rmse_px": 0.45421682082188797,
+        "shape_rmse_px_std": 0.03935217656696404,
+        "shape_hausdorff_px": 0.7028051817384041,
+        "shape_chamfer_px": 0.3223164496876408,
+        "shape_tip_error_px": 0.493243154640576,
+        "shape_ratio_error": 0.0033327987801707874,
+        "shape_area_rel_error": 0.06369076759401342,
+        "safety_fraction_samples_any_violation": 0.0033333333333333335,
+        "safety_fraction_vertices_outside": 0.00035000000000000005,
+        "safety_max_violation_px": 1.1361750137950537,
+        "safety_min_boundary_margin_px": -1.1361750137950537,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.8696741096508654,
+        "shape_rotation_p95_deg": 2.3314434400318453,
+        "shape_aligned_scale": 0.9961618420758245,
+        "shape_rmse_after_alignment_px": 0.09689844972050553,
+        "shape_rotation_share": 0.7559587774442514,
+        "inference_ms_per_sample": 0.21092761666659499,
+        "params_total": 9636628
+      },
+      {
+        "method": "raw_projection",
+        "method_label": "Raw DDPM + Projection",
+        "subset": "ood",
+        "n_seeds": 3,
+        "shape_rmse_px": 0.4541100319022682,
+        "shape_rmse_px_std": 0.03927674131916901,
+        "shape_hausdorff_px": 0.7026151193222367,
+        "shape_chamfer_px": 0.3222895207735689,
+        "shape_tip_error_px": 0.4930808995428331,
+        "shape_ratio_error": 0.00333848321128416,
+        "shape_area_rel_error": 0.06365720055599651,
+        "safety_fraction_samples_any_violation": 0.0,
+        "safety_fraction_vertices_outside": 0.0,
+        "safety_max_violation_px": 1.4210854715202004e-14,
+        "safety_min_boundary_margin_px": -1.4210854715202004e-14,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.8696166583324766,
+        "shape_rotation_p95_deg": 2.3314434400318453,
+        "shape_aligned_scale": 0.9961797009131574,
+        "shape_rmse_after_alignment_px": 0.09696783904717458,
+        "shape_rotation_share": 0.7559124051216983,
+        "inference_ms_per_sample": 0.2500256166664864,
+        "params_total": 9636628
+      },
+      {
+        "method": "gauge",
+        "method_label": "Gauge Diffusion",
+        "subset": "ood",
+        "n_seeds": 3,
+        "shape_rmse_px": 1.8460583571301228,
+        "shape_rmse_px_std": 0.009901612973940817,
+        "shape_hausdorff_px": 4.563706032273217,
+        "shape_chamfer_px": 0.582875592093883,
+        "shape_tip_error_px": 1.9993759021492572,
+        "shape_ratio_error": 0.04263324480719303,
+        "shape_area_rel_error": 0.09232193175864084,
+        "safety_fraction_samples_any_violation": 0.0,
+        "safety_fraction_vertices_outside": 0.0,
+        "safety_max_violation_px": 0.0,
+        "safety_min_boundary_margin_px": 1.0489080858135935,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.30679867812098105,
+        "shape_rotation_p95_deg": 0.8544231149992764,
+        "shape_aligned_scale": 0.9417032073922136,
+        "shape_rmse_after_alignment_px": 1.5832612366355472,
+        "shape_rotation_share": 0.12576738547476185,
+        "inference_ms_per_sample": 0.21632753333324217,
+        "params_total": 9636628
+      },
+      {
+        "method": "raw",
+        "method_label": "Raw DDPM",
+        "subset": "test_iid",
+        "n_seeds": 3,
+        "shape_rmse_px": 0.4725017416381689,
+        "shape_rmse_px_std": 0.04360281221176765,
+        "shape_hausdorff_px": 0.7337884200659858,
+        "shape_chamfer_px": 0.3678999719578528,
+        "shape_tip_error_px": 0.5414009351211285,
+        "shape_ratio_error": 0.0020846156351373465,
+        "shape_area_rel_error": 0.04783072282612869,
+        "safety_fraction_samples_any_violation": 0.0,
+        "safety_fraction_vertices_outside": 0.0,
+        "safety_max_violation_px": 0.0,
+        "safety_min_boundary_margin_px": 0.5805034820200685,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.634166586408468,
+        "shape_rotation_p95_deg": 1.7388701273378633,
+        "shape_aligned_scale": 1.0002151888321449,
+        "shape_rmse_after_alignment_px": 0.08795496054436097,
+        "shape_rotation_share": 0.7730150739228345,
+        "inference_ms_per_sample": 0.2662039739872419,
+        "params_total": 9636628
+      },
+      {
+        "method": "raw_projection",
+        "method_label": "Raw DDPM + Projection",
+        "subset": "test_iid",
+        "n_seeds": 3,
+        "shape_rmse_px": 0.4725017416381689,
+        "shape_rmse_px_std": 0.04360281221176765,
+        "shape_hausdorff_px": 0.7337884200659858,
+        "shape_chamfer_px": 0.3678999719578528,
+        "shape_tip_error_px": 0.5414009351211285,
+        "shape_ratio_error": 0.0020846156351373465,
+        "shape_area_rel_error": 0.04783072282612869,
+        "safety_fraction_samples_any_violation": 0.0,
+        "safety_fraction_vertices_outside": 0.0,
+        "safety_max_violation_px": 0.0,
+        "safety_min_boundary_margin_px": 0.5805034820200685,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.634166586408468,
+        "shape_rotation_p95_deg": 1.7388701273378633,
+        "shape_aligned_scale": 1.0002151888321449,
+        "shape_rmse_after_alignment_px": 0.08795496054436097,
+        "shape_rotation_share": 0.7730150739228345,
+        "inference_ms_per_sample": 0.2805865606924254,
+        "params_total": 9636628
+      },
+      {
+        "method": "gauge",
+        "method_label": "Gauge Diffusion",
+        "subset": "test_iid",
+        "n_seeds": 3,
+        "shape_rmse_px": 1.8788077814585507,
+        "shape_rmse_px_std": 0.005380964819767368,
+        "shape_hausdorff_px": 4.620543436772903,
+        "shape_chamfer_px": 0.6176452444069961,
+        "shape_tip_error_px": 2.0751988140856765,
+        "shape_ratio_error": 0.020892983284365813,
+        "shape_area_rel_error": 0.05811086954970155,
+        "safety_fraction_samples_any_violation": 0.0,
+        "safety_fraction_vertices_outside": 0.0,
+        "safety_max_violation_px": 0.0,
+        "safety_min_boundary_margin_px": 1.6124744336411396,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.17823660663845076,
+        "shape_rotation_p95_deg": 0.463035119634938,
+        "shape_aligned_scale": 0.9582340631487863,
+        "shape_rmse_after_alignment_px": 1.6592169636902667,
+        "shape_rotation_share": 0.10762835117830806,
+        "inference_ms_per_sample": 0.26117365125002084,
+        "params_total": 9636628
+      },
+      {
+        "method": "raw",
+        "method_label": "Raw DDPM",
+        "subset": "test_ood_like",
+        "n_seeds": 3,
+        "shape_rmse_px": 0.4924414452643107,
+        "shape_rmse_px_std": 0.03663983235042987,
+        "shape_hausdorff_px": 0.7640722402769606,
+        "shape_chamfer_px": 0.37500845332860666,
+        "shape_tip_error_px": 0.557720474864277,
+        "shape_ratio_error": 0.0022934616949754198,
+        "shape_area_rel_error": 0.05285175323628528,
+        "safety_fraction_samples_any_violation": 0.0027056277056277055,
+        "safety_fraction_vertices_outside": 0.0004329004329004329,
+        "safety_max_violation_px": 0.8192909542441669,
+        "safety_min_boundary_margin_px": -0.8192909542441669,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.6868714913077442,
+        "shape_rotation_p95_deg": 1.9192727283475097,
+        "shape_aligned_scale": 1.0019383050420576,
+        "shape_rmse_after_alignment_px": 0.09045178743738456,
+        "shape_rotation_share": 0.7773433559856521,
+        "inference_ms_per_sample": 0.3661906926440266,
+        "params_total": 9636628
+      },
+      {
+        "method": "raw_projection",
+        "method_label": "Raw DDPM + Projection",
+        "subset": "test_ood_like",
+        "n_seeds": 3,
+        "shape_rmse_px": 0.4922524708152835,
+        "shape_rmse_px_std": 0.03658477426550327,
+        "shape_hausdorff_px": 0.7635866178959129,
+        "shape_chamfer_px": 0.3749581584639446,
+        "shape_tip_error_px": 0.5574535097835916,
+        "shape_ratio_error": 0.0023058694451385006,
+        "shape_area_rel_error": 0.05280024061167713,
+        "safety_fraction_samples_any_violation": 0.0,
+        "safety_fraction_vertices_outside": 0.0,
+        "safety_max_violation_px": 7.105427357601002e-15,
+        "safety_min_boundary_margin_px": -7.105427357601002e-15,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.6868798861570937,
+        "shape_rotation_p95_deg": 1.9192727283475097,
+        "shape_aligned_scale": 1.001962366601013,
+        "shape_rmse_after_alignment_px": 0.09053533680262708,
+        "shape_rotation_share": 0.7772659478374969,
+        "inference_ms_per_sample": 0.40067916666664655,
+        "params_total": 9636628
+      },
+      {
+        "method": "gauge",
+        "method_label": "Gauge Diffusion",
+        "subset": "test_ood_like",
+        "n_seeds": 3,
+        "shape_rmse_px": 1.8457138190717959,
+        "shape_rmse_px_std": 0.007393532586588995,
+        "shape_hausdorff_px": 4.440859574603819,
+        "shape_chamfer_px": 0.6157181782702112,
+        "shape_tip_error_px": 2.052846523388824,
+        "shape_ratio_error": 0.023263558790258456,
+        "shape_area_rel_error": 0.06562870732008828,
+        "safety_fraction_samples_any_violation": 0.0,
+        "safety_fraction_vertices_outside": 0.0,
+        "safety_max_violation_px": 0.0,
+        "safety_min_boundary_margin_px": 1.0364270110386116,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.20020743497480917,
+        "shape_rotation_p95_deg": 0.5496159476983857,
+        "shape_aligned_scale": 0.9607921654170927,
+        "shape_rmse_after_alignment_px": 1.628431922599856,
+        "shape_rotation_share": 0.10644120365874148,
+        "inference_ms_per_sample": 0.3830011904725537,
+        "params_total": 9636628
+      },
+      {
+        "method": "raw",
+        "method_label": "Raw DDPM",
+        "subset": "user",
+        "n_seeds": 3,
+        "shape_rmse_px": 0.5492401981559807,
+        "shape_rmse_px_std": 0.07762760293625999,
+        "shape_hausdorff_px": 0.8443104451907256,
+        "shape_chamfer_px": 0.4259740378919566,
+        "shape_tip_error_px": 0.649131167782382,
+        "shape_ratio_error": 0.0014345529346585977,
+        "shape_area_rel_error": 0.040089028935055816,
+        "safety_fraction_samples_any_violation": 0.0,
+        "safety_fraction_vertices_outside": 0.0,
+        "safety_max_violation_px": 0.0,
+        "safety_min_boundary_margin_px": 0.41624907967650415,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.4595363238783114,
+        "shape_rotation_p95_deg": 1.1171116462689634,
+        "shape_aligned_scale": 0.9943529950815856,
+        "shape_rmse_after_alignment_px": 0.08223653976528468,
+        "shape_rotation_share": 0.7980212189189889,
+        "inference_ms_per_sample": 5.712849999811927,
+        "params_total": 9636628
+      },
+      {
+        "method": "raw_projection",
+        "method_label": "Raw DDPM + Projection",
+        "subset": "user",
+        "n_seeds": 3,
+        "shape_rmse_px": 0.5492401981559807,
+        "shape_rmse_px_std": 0.07762760293625999,
+        "shape_hausdorff_px": 0.8443104451907256,
+        "shape_chamfer_px": 0.4259740378919566,
+        "shape_tip_error_px": 0.649131167782382,
+        "shape_ratio_error": 0.0014345529346585977,
+        "shape_area_rel_error": 0.040089028935055816,
+        "safety_fraction_samples_any_violation": 0.0,
+        "safety_fraction_vertices_outside": 0.0,
+        "safety_max_violation_px": 0.0,
+        "safety_min_boundary_margin_px": 0.41624907967650415,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.4595363238783114,
+        "shape_rotation_p95_deg": 1.1171116462689634,
+        "shape_aligned_scale": 0.9943529950815856,
+        "shape_rmse_after_alignment_px": 0.08223653976528468,
+        "shape_rotation_share": 0.7980212189189889,
+        "inference_ms_per_sample": 4.91864999991473,
+        "params_total": 9636628
+      },
+      {
+        "method": "gauge",
+        "method_label": "Gauge Diffusion",
+        "subset": "user",
+        "n_seeds": 3,
+        "shape_rmse_px": 1.617196286656525,
+        "shape_rmse_px_std": 0.02197905800532851,
+        "shape_hausdorff_px": 3.7263932765365415,
+        "shape_chamfer_px": 0.6482994446740612,
+        "shape_tip_error_px": 1.700324781741975,
+        "shape_ratio_error": 0.024662709460691656,
+        "shape_area_rel_error": 0.060609031680061244,
+        "safety_fraction_samples_any_violation": 0.0,
+        "safety_fraction_vertices_outside": 0.0,
+        "safety_max_violation_px": 0.0,
+        "safety_min_boundary_margin_px": 3.697755888948393,
+        "shape_fraction_simple_outline": 1.0,
+        "shape_abs_rotation_deg": 0.19532537472470465,
+        "shape_rotation_p95_deg": 0.5924163330944306,
+        "shape_aligned_scale": 0.9924587189832312,
+        "shape_rmse_after_alignment_px": 1.4498607990254548,
+        "shape_rotation_share": 0.11906653708504357,
+        "inference_ms_per_sample": 4.818549999860504,
+        "params_total": 9636628
+      }
+    ]
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "git_sha": "42a21d42b932be093bcea1e9ed95cd533f524dd4",
+  "note": "unconditional diffusion ablation (plan v2.1)",
+  "files": [
+    {
+      "file": "REPORT.md",
+      "source": "outputs/unconditional_gauge_ablation/REPORT.md",
+      "sha256": "aeb00ce4af7082e426a8a03048ba712d640dc68f9710789499de1714780f1e9a",
+      "bytes": 12665
+    },
+    {
+      "file": "audit_record.md",
+      "source": "outputs/unconditional_gauge_ablation/dataset_audit/audit_record.md",
+      "sha256": "0be81a301fcc02668d45595a68b43764727abed87d6d1f84f92e2e411d9315b3",
+      "bytes": 2570
+    },
+    {
+      "file": "current_state.json",
+      "source": "outputs/unconditional_gauge_ablation/dataset_audit/current_state.json",
+      "sha256": "bd41c8678edf677e6555269764cb658121511b30504cf2137e9546c06a02ebcf",
+      "bytes": 6178
+    },
+    {
+      "file": "dataset_manifest.json",
+      "source": "outputs/unconditional_gauge_ablation/dataset_audit/dataset_manifest.json",
+      "sha256": "58c30b5841f6677c6a23fbe1715f5b9784de627371afa222c59791233981acf6",
+      "bytes": 90379
+    },
+    {
+      "file": "polygon_split_manifest.json",
+      "source": "outputs/unconditional_gauge_ablation/dataset_audit/polygon_split_manifest.json",
+      "sha256": "fc8df1c1fe95922c371308fc156a3099acc2a8d888b182259ff1895ace77bd8f",
+      "bytes": 87625
+    },
+    {
+      "file": "gauge_roundtrip.json",
+      "source": "outputs/unconditional_gauge_ablation/dataset_audit/gauge_roundtrip.json",
+      "sha256": "9d221bfa10f7edc9825fe308df1c8a418b135d5bd05c83d4cd0e82bd44be3dca",
+      "bytes": 238
+    },
+    {
+      "file": "scaler.json",
+      "source": "outputs/unconditional_gauge_ablation/dataset_audit/scaler.json",
+      "sha256": "52b453460f84568323aaddb738e3f04b087351a8905ff313bae9fa45ec778d0b",
+      "bytes": 490
+    },
+    {
+      "file": "training_runs.csv",
+      "source": "checkpoints/*/summary.json",
+      "sha256": "3e3cc8ad8e816b41f608cbd7ea1c24cd4307eb89a2596c1db8157776eebe5ada",
+      "bytes": 968
+    },
+    {
+      "file": "distribution_metrics.json",
+      "source": "outputs\\unconditional_gauge_ablation\\evaluation\\distribution_metrics.json",
+      "sha256": "9ed9deee95a25a699035eca45f816e3a576f40b7ab0e079d7ba1506d19c62689",
+      "bytes": 48554
+    },
+    {
+      "file": "per_polygon.csv.gz",
+      "source": "outputs\\unconditional_gauge_ablation\\evaluation\\per_polygon.csv",
+      "sha256": "286cdb9c3786fa4a1fe361a985a7713d0c09f63462d303ea8fa65d97006dda9a",
+      "bytes": 252829
+    },
+    {
+      "file": "figures/fig_training_curves.png",
+      "source": "outputs\\unconditional_gauge_ablation\\evaluation\\figures\\fig_training_curves.png",
+      "sha256": "6ed2fd860d86b57122a8ef0e42445e3b62f3caab405355329c321bb3df8fc0e9",
+      "bytes": 87645
+    },
+    {
+      "file": "figures/fig_feature_distributions.png",
+      "source": "outputs\\unconditional_gauge_ablation\\evaluation\\figures\\fig_feature_distributions.png",
+      "sha256": "65eb753c7971f382cae0ba9398dc6eadf8b3eb9af3b7de0de0693412f7d8803d",
+      "bytes": 67544
+    },
+    {
+      "file": "figures/fig_examples_gauge.png",
+      "source": "outputs\\unconditional_gauge_ablation\\evaluation\\figures\\fig_examples_gauge.png",
+      "sha256": "9a294f2aa3d7d8be867027250f0f4b94c626e7e8f78404f7c7ca70a348c588e3",
+      "bytes": 136277
+    },
+    {
+      "file": "figures/fig_examples_raw.png",
+      "source": "outputs\\unconditional_gauge_ablation\\evaluation\\figures\\fig_examples_raw.png",
+      "sha256": "7b6a06cc5a958bbe7cf4eee2ad8869b39ee7418685383f04e94d89dbd1b1c267",
+      "bytes": 145037
+    }
+  ]
+}

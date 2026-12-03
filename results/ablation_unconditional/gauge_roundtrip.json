@@ -1,0 +1,8 @@
+{
+  "n_checked": 2000,
+  "max_abs_roundtrip_px": 1.4210854715202004e-14,
+  "worst_sample": "train_p00023_s1",
+  "tolerance_px": 1e-09,
+  "uses_stored_latent": true,
+  "note": "z is the absolute-coordinate Gauge latent, not z - c"
+}
