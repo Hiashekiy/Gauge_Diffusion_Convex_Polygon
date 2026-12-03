@@ -1,0 +1,6 @@
+﻿# experiment outputs (datasets, checkpoints, figures) live outside version control
+outputs/
+__pycache__/
+*.pyc
+.pytest_cache/
+pytest-cache-files-*/

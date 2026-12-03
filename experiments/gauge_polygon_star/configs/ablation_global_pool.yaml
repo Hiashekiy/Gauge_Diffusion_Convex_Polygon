@@ -1,0 +1,47 @@
+# Ablation: identical budget/capacity, but the plain spec-4.1 global mean/max
+# pooling instead of per-star-direction pooling.  Everything else equals
+# gauge_ddpm.yaml (900 epochs, hidden 512, 8 blocks, per_direction off).
+method: gauge
+
+diffusion:
+  num_timesteps: 1000
+  schedule: cosine
+  cosine_s: 0.008
+  ddim_steps: 50
+  ddim_eta: 0.0
+  abar_min: 1.0e-3
+
+model:
+  data_dim: 20
+  cond_dim: 256
+  hidden: 512
+  n_blocks: 8
+  time_dim: 64
+  edge_hidden: 128
+  global_hidden: 128
+  n_edge_layers: 2
+  n_global_layers: 2
+  dropout: 0.0
+  n_global: 8
+  pool_mode: global        # <-- the only difference
+  n_directions: 10
+  direction_hidden: 64
+  use_context: false
+
+train:
+  batch_size: 256
+  epochs: 900
+  lr: 1.0e-4
+  lr_floor_fraction: 0.05
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  grad_clip: 1.0
+  val_every: 1
+  val_samples: 1024
+  early_stop_patience: 60
+  early_stop_min_delta: 1.0e-5
+  seeds: [0]
+
+sampling:
+  batch_size: 512
+  steps: 50
