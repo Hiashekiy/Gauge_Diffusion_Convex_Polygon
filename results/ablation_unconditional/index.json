@@ -1,12 +1,12 @@
 {
-  "git_sha": "42a21d42b932be093bcea1e9ed95cd533f524dd4",
+  "git_sha": "0834bc9e5eb7f298a622b11fdd7d5539e20ce4aa",
   "note": "unconditional diffusion ablation (plan v2.1)",
   "files": [
     {
       "file": "REPORT.md",
       "source": "outputs/unconditional_gauge_ablation/REPORT.md",
-      "sha256": "aeb00ce4af7082e426a8a03048ba712d640dc68f9710789499de1714780f1e9a",
-      "bytes": 12665
+      "sha256": "9ddce3ed4807dcc4d6e5082249d9d84d2c2676b586ac36003dc502fa7579a866",
+      "bytes": 13448
     },
     {
       "file": "audit_record.md",
@@ -59,7 +59,7 @@
     {
       "file": "per_polygon.csv.gz",
       "source": "outputs\\unconditional_gauge_ablation\\evaluation\\per_polygon.csv",
-      "sha256": "286cdb9c3786fa4a1fe361a985a7713d0c09f63462d303ea8fa65d97006dda9a",
+      "sha256": "1f26eda63a33417d4c244e5d73fa3354f22c62d2790fea9e131c5ecdb124945d",
       "bytes": 252829
     },
     {
@@ -77,14 +77,14 @@
     {
       "file": "figures/fig_examples_gauge.png",
       "source": "outputs\\unconditional_gauge_ablation\\evaluation\\figures\\fig_examples_gauge.png",
-      "sha256": "9a294f2aa3d7d8be867027250f0f4b94c626e7e8f78404f7c7ca70a348c588e3",
-      "bytes": 136277
+      "sha256": "d204bcb023150bba86a433d76d1aa0b2c381eb5225b45ce7eb920b4b5a29ba45",
+      "bytes": 213646
     },
     {
       "file": "figures/fig_examples_raw.png",
       "source": "outputs\\unconditional_gauge_ablation\\evaluation\\figures\\fig_examples_raw.png",
-      "sha256": "7b6a06cc5a958bbe7cf4eee2ad8869b39ee7418685383f04e94d89dbd1b1c267",
-      "bytes": 145037
+      "sha256": "8b0e46be6854e2baebd2b0da9ffbda0308588187bd2d41d11fde563947e7e31b",
+      "bytes": 249311
     }
   ]
 }

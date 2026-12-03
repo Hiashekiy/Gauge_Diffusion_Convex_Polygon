@@ -145,8 +145,11 @@ def evaluate_method(method: str, ckpt: Path, dataset: Path, split_name: str,
         dataset / f"{split_name}.npz")
     poly_ids = np.asarray(split.arrays["polygon_id"])
     uniq_polys = list(dict.fromkeys(poly_ids.tolist()))
-    # 4 independent latent draws per held-out polygon
-    per_poly = int(np.sum(poly_ids == uniq_polys[0]))
+    counts = np.array([int((poly_ids == p).sum()) for p in uniq_polys])
+    if counts.min() != counts.max():
+        raise RuntimeError(f"ragged per-polygon counts {counts.min()}..{counts.max()}; the "
+                           "chunked decoding assumes a uniform count")
+    per_poly = int(counts[0])
     rng = np.random.default_rng(seed)
 
     # samples in the model space: Gauge latent (absolute coords) or physical stars
@@ -273,6 +276,10 @@ def evaluate_method(method: str, ckpt: Path, dataset: Path, split_name: str,
 
     return {"rows": rows, "safety": safety, "shape": shape, "distribution": dist,
             "diversity": diversity, "samples": stars_all,
+            # one id per *sample*: consumers can pair stars[i] with sample_polygon_ids[i]
+            # directly instead of re-deriving the chunking (this pairing bug produced a
+            # completely misleading figure once).
+            "sample_polygon_ids": np.repeat(np.array(uniq_polys), per_poly),
             "bundle": {"path": bundle.path, "seed": bundle.seed, "epoch": bundle.epoch,
                        "val_loss": bundle.val_loss},
             "polygon_ids": uniq_polys}
@@ -317,9 +324,11 @@ def main(argv=None) -> int:
                     row.update({"method": method, "seed": res["bundle"]["seed"],
                                 "split": split_name})
                     all_rows.append(row)
+                assert len(res["sample_polygon_ids"]) == len(res["samples"])
                 np.savez_compressed(
                     outdir / "generated_samples" / f"{method}_seed{res['bundle']['seed']}_{split_name}.npz",
-                    stars=res["samples"], polygon_ids=np.array(res["polygon_ids"]))
+                    stars=res["samples"], polygon_ids=res["sample_polygon_ids"],
+                    unique_polygon_ids=np.array(res["polygon_ids"]))
                 print(f"  {method:5s} seed{res['bundle']['seed']} {split_name:9s} "
                       f"valid {100*res['shape']['valid_simple_rate']:.1f}% "
                       f"vertex-viol {100*res['safety']['vertex_violation_rate']:.2f}% "

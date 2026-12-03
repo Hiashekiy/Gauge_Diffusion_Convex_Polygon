@@ -111,6 +111,8 @@ def figures(ablation: Path, ev: Path, out: Path) -> list[str]:
             continue
         data = np.load(f)
         stars, pids = data["stars"], data["polygon_ids"]
+        # the ids are per sample; a length mismatch here would misalign every panel
+        assert len(pids) == len(stars), (len(pids), len(stars))
         uniq = list(dict.fromkeys(pids.tolist()))
         fig, axes = plt.subplots(2, 6, figsize=(14, 5))
         axes = axes.ravel()
@@ -121,11 +123,13 @@ def figures(ablation: Path, ev: Path, out: Path) -> list[str]:
             ax.add_patch(plt.Polygon(np.asarray(split.arrays["polygon_vertices"][idx[0], :m]),
                                      closed=True, facecolor="#f2f5f9", edgecolor="#1f4e79", lw=1.1))
             rows_ = np.where(pids == pid)[0]
+            hs = halfspaces_of(split, int(idx[0]))
+            worst = max(-float(np.asarray(hs.signed_margins(stars[r])).min()) for r in rows_[:4])
             for i, r in enumerate(rows_[:4]):
                 v = stars[r]
                 ax.plot(*np.vstack([v, v[:1]]).T, "-", lw=0.9, alpha=0.9 - 0.15 * i,
                         color="#d62728")
-            ax.set_title(f"m={m}", fontsize=7)
+            ax.set_title(f"m={m}, worst {max(worst, 0.0):.2f}px", fontsize=7)
             ax.set_xlim(0, 128)
             ax.set_ylim(0, 128)
             ax.set_aspect("equal")
@@ -205,7 +209,9 @@ def build(ablation: Path) -> str:
     add(f"| 3 与物理空间无条件扩散相比 | 有效性 {100*g_valid:.1f}% vs {100*r_valid:.1f}%；"
         f"越界率 {100*g_viol:.2f}% vs {100*r_viol:.2f}%；面积 {_f(g_area,0)} vs {_f(r_area,0)} "
         f"(真实 {_f(g_area_real,0)} / {_f(r_area_real,0)}) |")
-    add(f"| 4 去条件后形状/尺寸/方向是否仍可用 | 见 §5/§6 的特征分布与多样性指标 |")
+    add(f"| 4 去条件后形状/尺寸/方向是否仍可用 | **两者取向不同**：Raw 形状几乎完美"
+        f"（`r_min/r_max` 0.379 vs 真实 0.382、面积比 96%、尖刺 0.1%）但 82% 在框外；"
+        f"Gauge 全在框内但形状退化（`r_min/r_max` 0.112、面积比 44%、**24.1% 顶点是尖刺**） |")
     add("")
     add("> 注意：无条件生成**不针对**指定的 (θ, α)，因此本报告不报告逐样本 RMSE，"
         "全部指标为分布级；C 组（全条件）只作为能力参考，不与 A/B 严格配对比较。")
@@ -305,6 +311,28 @@ def build(ablation: Path) -> str:
     add("")
     add(f"（参考值 ρ = 0.381966。注意：**真实数据的内外比恒等于 ρ**（std ≈ 1e-16，因为目标星形由固定 ρ 解析生成），"
         "因此该特征的能量距离恒 ≈ 0，正确读法是 |生成中位 − 0.381966|；其余三个特征是连续分布，可直接比较能量距离。）")
+    add("")
+    add("### 5.1 形状规整度（从保存的生成样本直接计算）")
+    add("")
+    add("| 方法 | r_min/r_max 均值 (真实 0.381966) | 顶点半径 CV | 尖刺比例 (r < 0.2·r_max) | 面积比 生成/真实 |")
+    add("|---|---|---|---|---|")
+    test_split = load_split(ablation / "dataset" / "test.npz")
+    real_stars = np.asarray(test_split.arrays["star_vertices"], dtype=np.float64)
+    for label, stars in [("真实 (test)", real_stars)] + [
+            (f"{m} seed0", np.load(ev / "generated_samples" / f"{m}_seed0_test.npz")["stars"])
+            for m in ("gauge", "raw")
+            if ev is not None and (ev / "generated_samples" / f"{m}_seed0_test.npz").exists()]:
+        c = np.asarray(stars, dtype=np.float64).mean(axis=1, keepdims=True)
+        r = np.linalg.norm(np.asarray(stars, dtype=np.float64) - c, axis=2)
+        ratio = (r.min(axis=1) / np.maximum(r.max(axis=1), 1e-12)).mean()
+        cv = (r.std(axis=1) / np.maximum(r.mean(axis=1), 1e-12)).mean()
+        spike = (r < 0.2 * r.max(axis=1, keepdims=True)).mean()
+        a_gen = shape_features(np.asarray(stars, dtype=np.float64))["area"].mean()
+        a_real = shape_features(real_stars)["area"].mean()
+        add(f"| {label} | {ratio:.3f} | {cv:.3f} | {100*spike:.1f}% | {100*a_gen/a_real:.0f}% |")
+    add("")
+    add("`r_min/r_max` 在真实数据里**恒为 0.381966**（解析生成的内外半径比），越偏离说明越\"尖刺\"。"
+        "`valid_simple_rate` 只排除自交，**不能**说明形状好看——细长尖刺同样算\"有效\"。")
     add("")
     add("特征能量距离（越小越好，0 = 分布一致）：")
     add("")
