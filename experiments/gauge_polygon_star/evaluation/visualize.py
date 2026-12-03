@@ -287,7 +287,9 @@ def figure_training_curves(histories: dict[str, Sequence[dict]], path) -> Path:
 
 def figure_metric_bars(summary: Sequence[dict], path, metrics: Sequence[str],
                        title: str = "") -> Path:
-    methods = [s["method"] for s in summary]
+    # unique methods, in first-appearance order (one bar per method, seeds averaged)
+    methods = list(dict.fromkeys(s["method"] for s in summary))
+    palette = {"raw": "#8c8c8c", "raw_projection": "#4c72b0", "gauge": STAR_COLOR}
     cols = min(3, len(metrics))
     rows = int(np.ceil(len(metrics) / cols))
     fig, axes = plt.subplots(rows, cols, figsize=(4.0 * cols, 3.0 * rows))
@@ -295,9 +297,10 @@ def figure_metric_bars(summary: Sequence[dict], path, metrics: Sequence[str],
     for ax, metric in zip(axes, metrics):
         vals = [np.nanmean([s[metric] for s in summary if s["method"] == m]) for m in methods]
         errs = [np.nanstd([s[metric] for s in summary if s["method"] == m]) for m in methods]
-        ax.bar(range(len(methods)), vals, yerr=errs, color=["#8c8c8c", "#4c72b0", STAR_COLOR][: len(methods)])
+        ax.bar(range(len(methods)), vals, yerr=errs,
+               color=[palette.get(m, "#4c72b0") for m in methods])
         ax.set_xticks(range(len(methods)))
-        ax.set_xticklabels(methods, rotation=18, fontsize=7)
+        ax.set_xticklabels(methods, rotation=12, fontsize=7)
         ax.set_title(metric, fontsize=8)
         ax.grid(axis="y", alpha=0.3)
         ax.tick_params(labelsize=6)

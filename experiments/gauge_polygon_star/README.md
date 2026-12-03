@@ -30,7 +30,8 @@ experiments/gauge_polygon_star/
 ├── configs/
 │   ├── data.yaml              数据集 / 几何参数
 │   ├── gauge_ddpm.yaml        Gauge Diffusion 主方法配置
-│   └── baseline_ddpm.yaml     Raw DDPM 基线配置（其余超参与主方法完全一致）
+│   ├── baseline_ddpm.yaml     Raw DDPM 基线配置（其余超参与主方法完全一致）
+│   └── ablation_global_pool.yaml  编码器池化消融（规范 §4.1 原方案）
 ├── geometry/
 │   ├── polygon.py             多边形校验、规范化、投影、指标（aspect/irregularity）
 │   ├── halfspace.py           半空间表示 + Chebyshev center（scipy.linprog）
@@ -55,8 +56,12 @@ experiments/gauge_polygon_star/
 ├── evaluation/
 │   ├── geometry_tests.py      Phase A 数值验收（10 万点、1 万星形）
 │   ├── dataset_report.py      数据集统计 + 500 样本可视化
-│   ├── metrics.py             安全性 / 形状质量指标
+│   ├── metrics.py             安全性 / 形状质量指标（含 Procrustes 误差分解）
 │   ├── evaluate.py            IID / OOD / 用户多边形对比，CSV/JSON/图
+│   ├── stress_test.py         α 压力测试（星形推向墙面）+ 三方法叠加图
+│   ├── method_report.py       单方法图组（画廊/误差结构/潜空间/最差案例/训练曲线）
+│   ├── analysis.py            潜空间条件数、确定性回归天花板、DDIM 步数扫描
+│   ├── rerender_bars.py       由 summary.csv 重绘柱状图 / 误差分解图
 │   └── visualize.py           全部绘图
 ├── demo/app.py                Tkinter 交互画布 Demo（模型 + Oracle）
 ├── infer.py                   用户多边形 CLI 推理
