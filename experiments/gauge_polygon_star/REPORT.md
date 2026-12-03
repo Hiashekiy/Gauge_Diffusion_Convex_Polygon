@@ -31,7 +31,7 @@
 
 | 项 | 值 |
 |---|---|
-| Git SHA（交付时） | `12a5508e377d05f739cc896c1da356a6436f50fb` |
+| Git SHA（交付时） | `39ef23326fef82a4eb707f8cdec130bc05301b56` |
 | Python / 框架 | 3.10.19 / torch 2.9.1+cu126 |
 | GPU | NVIDIA RTX 4070 (12 GB) |
 | conda 环境 | `E:\CondaEnvData\envs\GGMPC` |
