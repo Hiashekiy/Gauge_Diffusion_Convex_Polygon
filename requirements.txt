@@ -1,0 +1,14 @@
+# Actual environment used for the reported results (conda env E:\CondaEnvData\envs\GGMPC).
+# Python 3.10.19 · NVIDIA RTX 4070 (12 GB) · CUDA 12.6
+#
+# The demo uses only the Python standard library (tkinter); no extra package needed.
+
+numpy==2.2.6
+scipy==1.15.3          # linprog (Chebyshev center), ConvexHull, cdist
+torch==2.9.1+cu126
+matplotlib==3.10.7
+PyYAML==6.0.3
+pytest==9.0.2          # geometry unit tests
+
+# Optional: only imported opportunistically by utils.python_environment() for provenance.
+# pandas==2.3.3

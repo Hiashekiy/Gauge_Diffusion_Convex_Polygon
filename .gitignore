@@ -1,6 +1,17 @@
-﻿# experiment outputs (datasets, checkpoints, figures) live outside version control
+# ---- working artifacts (datasets, checkpoints, figures, logs) stay out of git ----
+#       the committed, text-diffable evidence bundle lives in results/
 outputs/
+
+# ---- python ----
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
 .pytest_cache/
 pytest-cache-files-*/
+
+# ---- editors / os ----
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

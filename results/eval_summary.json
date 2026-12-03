@@ -1,0 +1,155 @@
+{
+  "git_sha": "<no-git>",
+  "environment": {
+    "python": "3.10.19",
+    "executable": "E:\\CondaEnvData\\envs\\GGMPC\\python.exe",
+    "platform": "win32",
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "torch": "2.9.1+cu126",
+    "matplotlib": "3.10.7",
+    "pandas": "2.3.3",
+    "cuda_available": true,
+    "cuda_device": "NVIDIA GeForce RTX 4070",
+    "torch_cuda": "12.6"
+  },
+  "dataset": "outputs\\gauge_polygon_star\\data\\dataset_20261203_181659",
+  "dataset_train_sha256": "c0d31afd1cb4053a351b53befc8ec8834f91f20bbed56ed713b06c41066d5c39",
+  "ddim_steps": 50,
+  "sampling_seed": 777,
+  "method_labels": {
+    "raw": "Raw DDPM",
+    "raw_projection": "Raw DDPM + Projection",
+    "gauge": "Gauge Diffusion"
+  },
+  "rho": 0.3819660112501051,
+  "checkpoints": {},
+  "splits": {
+    "test_all": {
+      "n": 2000
+    }
+  },
+  "runtime": {
+    "n_benchmark": 2000,
+    "forward_map_ms_per_sample": 0.02806359999885899,
+    "inverse_map_ms_per_sample": 0.02600824999899487,
+    "projection_ms_per_sample": 0.047088349998375634,
+    "safety_check_ms_per_sample": 0.02455105000262847,
+    "dataset_generation": {
+      "train": {
+        "runtime_s": 141.50419690000126,
+        "n_samples": 20000
+      },
+      "val": {
+        "runtime_s": 14.090887199999997,
+        "n_samples": 2000
+      },
+      "test": {
+        "runtime_s": 14.453414900002826,
+        "n_samples": 2000
+      },
+      "ood": {
+        "runtime_s": 18.569938099994033,
+        "n_samples": 2000
+      }
+    }
+  },
+  "user_polygon_novelty": {
+    "per_polygon": [
+      {
+        "id": "user_00",
+        "min_chamfer_to_train_px": 3.941224763640986
+      },
+      {
+        "id": "user_01",
+        "min_chamfer_to_train_px": 6.153782175507814
+      },
+      {
+        "id": "user_02",
+        "min_chamfer_to_train_px": 6.185092665827339
+      },
+      {
+        "id": "user_03",
+        "min_chamfer_to_train_px": 3.9799888551526825
+      },
+      {
+        "id": "user_04",
+        "min_chamfer_to_train_px": 3.7294375400337842
+      },
+      {
+        "id": "user_05",
+        "min_chamfer_to_train_px": 2.443925220524366
+      },
+      {
+        "id": "user_06",
+        "min_chamfer_to_train_px": 5.418753821263609
+      },
+      {
+        "id": "user_07",
+        "min_chamfer_to_train_px": 5.197441577128645
+      },
+      {
+        "id": "user_08",
+        "min_chamfer_to_train_px": 4.299979842496398
+      },
+      {
+        "id": "user_09",
+        "min_chamfer_to_train_px": 3.7455915010534238
+      },
+      {
+        "id": "user_10",
+        "min_chamfer_to_train_px": 3.8680505592561705
+      },
+      {
+        "id": "user_11",
+        "min_chamfer_to_train_px": 2.7499378496721443
+      },
+      {
+        "id": "user_12",
+        "min_chamfer_to_train_px": 3.0674095524172733
+      },
+      {
+        "id": "user_13",
+        "min_chamfer_to_train_px": 4.116842544706435
+      },
+      {
+        "id": "user_14",
+        "min_chamfer_to_train_px": 6.771415772473638
+      },
+      {
+        "id": "user_15",
+        "min_chamfer_to_train_px": 3.506898634892832
+      },
+      {
+        "id": "user_16",
+        "min_chamfer_to_train_px": 3.6161970119511473
+      },
+      {
+        "id": "user_17",
+        "min_chamfer_to_train_px": 3.6706526356918956
+      },
+      {
+        "id": "user_18",
+        "min_chamfer_to_train_px": 3.9503465559078657
+      },
+      {
+        "id": "user_19",
+        "min_chamfer_to_train_px": 5.073245801169102
+      }
+    ],
+    "min_px": 2.443925220524366,
+    "median_px": 3.945785659774426,
+    "n_train_sampled": 3000
+  },
+  "iid_definition": {
+    "edge_range": [
+      4,
+      12
+    ],
+    "aspect_cap_p99_5": 2.9460205000494755,
+    "inradius_floor_p0_5": 10.265326998590988,
+    "tau_cap_p99_5": 0.9168662086501427,
+    "n_iid": 1384,
+    "n_ood": 616
+  }
+}

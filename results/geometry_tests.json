@@ -1,0 +1,318 @@
+{
+  "git_sha": "<no-git>",
+  "environment": {
+    "python": "3.10.19",
+    "executable": "E:\\CondaEnvData\\envs\\GGMPC\\python.exe",
+    "platform": "win32",
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "torch": "2.9.1+cu126",
+    "matplotlib": "3.10.7",
+    "pandas": "2.3.3",
+    "cuda_available": true,
+    "cuda_device": "NVIDIA GeForce RTX 4070",
+    "torch_cuda": "12.6"
+  },
+  "canvas_size": 128.0,
+  "rho": 0.3819660112501051,
+  "n_representative_polygons": 13,
+  "polygon_validation": {
+    "cases": [
+      {
+        "case": "ccw_square",
+        "accepted": true,
+        "edge_count": 4,
+        "area": 6400.0,
+        "inradius": 40.0,
+        "was_reversed": false,
+        "n_duplicates_removed": 0,
+        "n_collinear_removed": 0,
+        "expected_reason": null,
+        "pass": true
+      },
+      {
+        "case": "cw_square_reversed",
+        "accepted": true,
+        "edge_count": 4,
+        "area": 6400.0,
+        "inradius": 40.0,
+        "was_reversed": true,
+        "n_duplicates_removed": 0,
+        "n_collinear_removed": 0,
+        "expected_reason": null,
+        "pass": true
+      },
+      {
+        "case": "closing_vertex",
+        "accepted": true,
+        "edge_count": 4,
+        "area": 6400.0,
+        "inradius": 40.0,
+        "was_reversed": false,
+        "n_duplicates_removed": 1,
+        "n_collinear_removed": 0,
+        "expected_reason": null,
+        "pass": true
+      },
+      {
+        "case": "duplicate_vertices",
+        "accepted": true,
+        "edge_count": 4,
+        "area": 6400.0,
+        "inradius": 40.0,
+        "was_reversed": false,
+        "n_duplicates_removed": 1,
+        "n_collinear_removed": 0,
+        "expected_reason": null,
+        "pass": true
+      },
+      {
+        "case": "redundant_collinear",
+        "accepted": true,
+        "edge_count": 4,
+        "area": 6400.0,
+        "inradius": 40.0,
+        "was_reversed": false,
+        "n_duplicates_removed": 0,
+        "n_collinear_removed": 1,
+        "expected_reason": null,
+        "pass": true
+      },
+      {
+        "case": "l_shape_non_convex",
+        "accepted": false,
+        "reason": "non_convex",
+        "expected_reason": "non_convex",
+        "pass": true,
+        "detail": {
+          "worst_relative_cross": -1.0
+        }
+      },
+      {
+        "case": "bowtie_self_intersecting",
+        "accepted": false,
+        "reason": "self_intersecting",
+        "expected_reason": "self_intersecting",
+        "pass": true,
+        "detail": {}
+      },
+      {
+        "case": "outside_canvas_right",
+        "accepted": false,
+        "reason": "out_of_canvas",
+        "expected_reason": "out_of_canvas",
+        "pass": true,
+        "detail": {
+          "min": [
+            20.0,
+            20.0
+          ],
+          "max": [
+            140.0,
+            100.0
+          ]
+        }
+      },
+      {
+        "case": "outside_canvas_negative",
+        "accepted": false,
+        "reason": "out_of_canvas",
+        "expected_reason": "out_of_canvas",
+        "pass": true,
+        "detail": {
+          "min": [
+            -2.0,
+            20.0
+          ],
+          "max": [
+            100.0,
+            100.0
+          ]
+        }
+      },
+      {
+        "case": "collinear_degenerate",
+        "accepted": false,
+        "reason": "degenerate_area",
+        "expected_reason": "degenerate_area",
+        "pass": true,
+        "detail": {}
+      },
+      {
+        "case": "two_points",
+        "accepted": false,
+        "reason": "too_few_vertices",
+        "expected_reason": "too_few_vertices",
+        "pass": true,
+        "detail": {}
+      },
+      {
+        "case": "tiny_square",
+        "accepted": false,
+        "reason": "area_too_small",
+        "expected_reason": "area_too_small",
+        "pass": true,
+        "detail": {
+          "area": 1.0
+        }
+      },
+      {
+        "case": "non_finite",
+        "accepted": false,
+        "reason": "non_finite",
+        "expected_reason": "non_finite",
+        "pass": true,
+        "detail": {
+          "bad_rows": 1
+        }
+      },
+      {
+        "case": "convex_32gon",
+        "accepted": true,
+        "edge_count": 32,
+        "area": 12004.025938861096,
+        "inradius": 59.81970379741404,
+        "was_reversed": false,
+        "n_duplicates_removed": 0,
+        "n_collinear_removed": 0,
+        "expected_reason": null,
+        "pass": true
+      },
+      {
+        "case": "convex_33gon",
+        "accepted": false,
+        "reason": "too_many_edges",
+        "expected_reason": "too_many_edges",
+        "pass": true,
+        "detail": {
+          "edge_count": 33,
+          "max_edges": 32
+        }
+      },
+      {
+        "case": "touching_edges",
+        "accepted": true,
+        "edge_count": 4,
+        "area": 7040.0,
+        "inradius": 30.95326799091524,
+        "was_reversed": false,
+        "n_duplicates_removed": 0,
+        "n_collinear_removed": 0,
+        "expected_reason": null,
+        "pass": true
+      }
+    ],
+    "n_cases": 16,
+    "n_pass": 16,
+    "all_pass": true,
+    "max_edges_supported": 32,
+    "runtime_s": 0.0488850999972783,
+    "no_silent_hull_substitution": true
+  },
+  "gauge": {
+    "membership": {
+      "n_points_total": 260000,
+      "mismatch_decisive": 0,
+      "max_g_inside": 0.9999369449345895
+    },
+    "homogeneity": {
+      "max_rel_err": 4.2465466132470765e-16,
+      "n_tests": 650
+    },
+    "forward_map": {
+      "n_points_total": 261402,
+      "max_violation_px": 0.0,
+      "n_over_tolerance": 0,
+      "max_gauge_after": 0.9971471685066643,
+      "min_margin_px": 0.011665984290559095,
+      "max_violation_norm": 0.0,
+      "runtime_s": 0.07211430000461405
+    }
+  },
+  "roundtrip": {
+    "roundtrip": {
+      "n_points": 52000,
+      "fwd_inv_abs_max": 2.842170943040401e-14,
+      "fwd_inv_rel_max": 7.3723774105982e-15,
+      "inv_fwd_abs_max": 1.1851852832478471e-11,
+      "inv_fwd_rel_max": 6.4879394957318e-14,
+      "n_roundtrip_failures": 0,
+      "fwd_inv_abs_max_norm": 2.220446049250313e-16
+    },
+    "inverse_rejection": {
+      "n_tested": 10400,
+      "n_expected_reject": 9953,
+      "n_rejected_correctly": 9953,
+      "n_leaked_invalid": 0
+    }
+  },
+  "jacobian": {
+    "forward": {
+      "n_points": 26000,
+      "n_used": 24650,
+      "rel_err_max": 4.50098201242798e-09,
+      "rel_err_mean": 7.506313188234522e-10,
+      "abs_err_max": 4.142668430517915e-10,
+      "det_rel_err_max": 1.4868027683723413e-14,
+      "det_numeric_rel_err_max": 9.825944674738058e-08,
+      "scatter_points": 248
+    },
+    "inverse": {
+      "n_used": 24650,
+      "rel_err_max": 1.54338330301435e-06,
+      "det_rel_err_max": 1.449817429187945e-14
+    }
+  },
+  "star": {
+    "n_polygons": 10000,
+    "n_rejected_polygon": 0,
+    "n_rejected_star": 1011,
+    "reject_reasons": {
+      "star_too_small": 1011
+    },
+    "max_vertex_violation_px": 0.0,
+    "max_outline_violation_px": 0.0,
+    "max_interior_violation_px": 0.0,
+    "min_vertex_margin_px": 1.0890351324643603,
+    "max_vertex_gauge": 0.8499867196686933,
+    "max_radius_ratio_err": 8.881784197001252e-16,
+    "ordering_failures": 0,
+    "alternation_failures": 0,
+    "outer_radius_min": 6.000315726317717,
+    "edge_counts": {
+      "16": 100,
+      "10": 1183,
+      "6": 961,
+      "5": 973,
+      "12": 1294,
+      "4": 915,
+      "11": 1316,
+      "8": 495,
+      "9": 900,
+      "3": 400,
+      "13": 592,
+      "7": 235,
+      "14": 401,
+      "15": 235
+    },
+    "latent_norm_max": 377.6482764135366,
+    "min_gauge_complement": 0.15001328033130668,
+    "n_latent_precheck_failures": 0,
+    "runtime_s": 95.67790909999894,
+    "rho": 0.3819660112501051,
+    "stars_all_inside": true
+  },
+  "runtime_s": 101.50461770000402,
+  "outdir": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\gauge_polygon_star\\phase_a\\geometry_tests_20261203_185922",
+  "verdict": {
+    "A1_gauge_matches_halfspaces": true,
+    "A2_forward_map_strictly_inside": true,
+    "A3_inverse_stable": true,
+    "A4_jacobian_matches_fd": true,
+    "A5_det_formula_holds": true,
+    "A6_stars_inside": true,
+    "A7_polygon_validation": true,
+    "A8_no_silent_hull": true
+  },
+  "verdict_all_pass": true
+}

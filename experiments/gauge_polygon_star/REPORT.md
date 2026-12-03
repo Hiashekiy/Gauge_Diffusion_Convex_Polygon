@@ -41,7 +41,8 @@
 | α 压力测试 | `outputs/gauge_polygon_star/stress/alpha_sweep_20261203_195718/` |
 | 深入分析 | `outputs/gauge_polygon_star/analysis/latent_analysis_20261203_195738/` |
 | 主方法图组 | `outputs/gauge_polygon_star/method_report/gauge_test_20261203_195700/` |
-| 全部数值 | `outputs/report_data.json`（由 6 个 run / 评测 / 压力测试 / 分析脚本的 JSON 汇总而成，本报告数字取自该文件） |
+| **可提交证据包**（JSON/CSV/18 张关键图，含每份文件源路径与 SHA256） | `results/`（`results/README.md` 说明每份文件对应本报告哪一节） |
+| 全部数值 | `results/report_data.json`（由 6 个 run / 评测 / 压力测试 / 分析脚本的 JSON 汇总而成，本报告数字取自该文件；`results/` 已纳入 git，`index.json` 记录每份文件的源路径与 SHA256） |
 
 checkpoint SHA256（前 12 位）：
 
@@ -426,7 +427,8 @@ cosine 调度在 T−1 处 `abar ≈ 2.4e-9`，DDIM 第一步要除以 `sqrt(aba
 | 失败案例 | `eval/*/failure_cases.json`、`figures/worst_rmse_*.png`、`worst_gauge_test.png` |
 | α 压力测试 | `evaluation/stress_test.py` → `outputs/…/stress/alpha_sweep_*/` |
 | 潜空间/条件数/天花板分析 | `evaluation/analysis.py` → `outputs/…/analysis/latent_analysis_*/` |
-| 主方法图组 | `evaluation/method_report.py` → `outputs/…/method_report/*/figures/` |
+| 主方法图组（脚本） | `evaluation/method_report.py` → `outputs/…/method_report/*/` |
+| 证据包导出（提交用） | `evaluation/export_results.py` → `results/` |
 | 交互画布 Demo | `demo/app.py` |
 | 20 个手绘多边形 | `data/user_polygons.json` |
 

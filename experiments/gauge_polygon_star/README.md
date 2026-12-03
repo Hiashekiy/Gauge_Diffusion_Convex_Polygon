@@ -62,6 +62,7 @@ experiments/gauge_polygon_star/
 │   ├── method_report.py       单方法图组（画廊/误差结构/潜空间/最差案例/训练曲线）
 │   ├── analysis.py            潜空间条件数、确定性回归天花板、DDIM 步数扫描
 │   ├── rerender_bars.py       由 summary.csv 重绘柱状图 / 误差分解图
+│   ├── export_results.py      把各阶段 JSON/CSV/关键图导出到 results/（可提交）
 │   └── visualize.py           全部绘图
 ├── demo/app.py                Tkinter 交互画布 Demo（模型 + Oracle）
 ├── infer.py                   用户多边形 CLI 推理
@@ -106,7 +107,14 @@ python -m experiments.gauge_polygon_star.infer `
 ```
 
 输出统一写入 `outputs/gauge_polygon_star/<阶段>/<tag>_<时间戳>/`，
-**永不覆盖**已有目录（`utils.make_run_dir`）。
+**永不覆盖**已有目录（`utils.make_run_dir`）。`outputs/` 不入 git；
+可提交的文本证据（各阶段 JSON/CSV + 18 张关键图，含源路径与 SHA256）由
+
+```powershell
+python -m experiments.gauge_polygon_star.evaluation.export_results   # -> results/
+```
+
+导出，目录说明见仓库根的 `results/README.md` 与 `outputs/README.md`。
 
 ## 4. 关键约定（务必与 `REPORT.md` 一起阅读）
 
