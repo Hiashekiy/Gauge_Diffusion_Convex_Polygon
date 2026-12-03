@@ -1,5 +1,19 @@
 # Gauge-Diffusion：任意凸多边形内五角星生成实验 — 实验报告
 
+> **⚠️ 修复轮已更正本报告 4 处结论。**
+> 依据 `Gauge_Diffusion_Repair_Plan_No_Retraining.md` 完成了不重新训练的审计与修复，
+> 详见 **[`results/repair/REPORT.md`](../../results/repair/REPORT.md)**（其 §8 为更正清单）：
+> 1. 潜空间"4–5 个数量级"的说法**不成立**：那是把绝对 `|z|` 与边界人造探针混用；
+>    训练目标上以中心为基准的径向增益均值 **2.0**、最大 **6.67**（= 1/(1−0.85)）。
+> 2. "误差 76–80% 来自整体旋转"**不成立**：那是把平移+旋转+缩放合成相似变换后归因给旋转；
+>    四档对齐分开测量后，raw 的旋转仅 **0.68°**，主因是质心平移与**尺度**。
+> 3. 本报告的"回归天花板"用了容量不匹配的回归头（约 0.6 M，为 denoiser 的 6%）；
+>    容量完全匹配后为 **0.446 px（raw）/ 1.847 px（gauge）**。
+> 4. DDIM 采样器存在真实的 ᾱ 索引 off-by-one，已修复；对旧 checkpoint 的影响为
+>    **≤ +0.022 px（略差，而非改善）**。
+>
+> 其余结论（几何安全性、IID/OOD/用户多边形主表、α 扫描）在修复轮中被重新验证且不变。
+
 > 交付对象：DSH ｜ 实验目录：`experiments/gauge_polygon_star/`
 > 规范：`docs/Gauge_Diffusion_Convex_Polygon_Star_Experiment.md`
 > 性质：独立理论验证，**未修改** GeoPath-Diffuser 主干；未引入 CPCG / ALM / QP / 终端投影；

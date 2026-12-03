@@ -1,7 +1,13 @@
 # results/ — 可提交的文本证据包
 
-本目录只放**能核对 `REPORT.md` 每一个数字**的小体积文本/图片。
+本目录只放**能核对报告每一个数字**的小体积文本/图片。
 数据集（`*.npz`）、checkpoint（`*.pt`）、全部图表与日志都在 `outputs/`（已 git-ignore）。
+
+两轮成果：
+
+- `results/`（本目录）—— Gauge-Diffusion 主实验（Phase A–E）
+- `results/repair/` —— **修复轮**（不重新训练）：DDIM 索引修复、潜空间坐标基准修正、
+  容量匹配回归、四档对齐分解、噪声调度审计，见 `results/repair/REPORT.md`
 
 生成方式（可重复执行，不会重复生成同名目录）：
 

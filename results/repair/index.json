@@ -1,0 +1,168 @@
+{
+  "git_sha": "cc7319bd64c86f3fa5e0808a970b0ee04b76f1b5",
+  "note": "repair round evidence, see REPORT.md",
+  "files": [
+    {
+      "file": "REPORT.md",
+      "source": "outputs/repair_no_retrain/REPORT.md",
+      "sha256": "0312cc603956044d4c86d232b614a4e44b5b4fd68d5db6e7010d10a454723ee3",
+      "bytes": 16283
+    },
+    {
+      "file": "noise_schedule_audit.md",
+      "source": "outputs/repair_no_retrain/noise_schedule_audit.md",
+      "sha256": "2ea076facef12357dcebc04cd125fdf51332de9b693476e445f929af5406dd15",
+      "bytes": 2740
+    },
+    {
+      "file": "checkpoint_inventory.csv",
+      "source": "outputs/repair_no_retrain/checkpoint_inventory.csv",
+      "sha256": "420a030ef072b7af05629892a9d545dfaf58a7c99fd3e7e1195efb12093acb2e",
+      "bytes": 2752
+    },
+    {
+      "file": "run_manifest.json",
+      "source": "outputs/repair_no_retrain/run_manifest.json",
+      "sha256": "58d825ffc04f14b603bf49dc91c51642bd5e8eeb02006b493080386503505d72",
+      "bytes": 8851
+    },
+    {
+      "file": "schedule_audit.json",
+      "source": "outputs/repair_no_retrain/schedule/schedule_audit.json",
+      "sha256": "67032711a1d9f06b656031f74fc557c5b9f52a8e5feed21e2fba44da78adcef8",
+      "bytes": 4386
+    },
+    {
+      "file": "ddim_paired_summary.json",
+      "source": "outputs/repair_no_retrain/ddim_repaired/paired_summary.json",
+      "sha256": "3ac9b506ed882cdcc0fe1be3cdb8e9ea678b55e0ae05905f4eb590c5fdd7a58a",
+      "bytes": 7160
+    },
+    {
+      "file": "ddim_sweep_summary.csv",
+      "source": "outputs/repair_no_retrain/ddim_repaired/sampling_sweep_summary.csv",
+      "sha256": "3d874c19e77da884d3da68b0a28b5f414b4421c9651c47f708f5a812dc377aff",
+      "bytes": 51239
+    },
+    {
+      "file": "ddim_sampling_sweep.csv.gz",
+      "source": "outputs/repair_no_retrain/ddim_repaired/sampling_sweep.csv",
+      "sha256": "956f5c2d26a55104fa1e70cf779cdc98fb7524e7b1dbd4ab9d4bd7d39c20bad2",
+      "bytes": 13074052
+    },
+    {
+      "file": "latent_geometry_summary.json",
+      "source": "outputs/repair_no_retrain/latent_analysis/latent_geometry_summary.json",
+      "sha256": "af8be3d616076b608341fd550580efc8cfadb8334627ea11ac1abe8a3a406b09",
+      "bytes": 17833
+    },
+    {
+      "file": "latent_geometry_per_sample.csv.gz",
+      "source": "outputs/repair_no_retrain/latent_analysis/latent_geometry_per_sample.csv",
+      "sha256": "9d29735b017830fd573e886076c6ca01166b0feeff257e5ccc281c796864dff9",
+      "bytes": 4047951
+    },
+    {
+      "file": "boundary_stress.csv",
+      "source": "outputs/repair_no_retrain/latent_analysis/boundary_stress.csv",
+      "sha256": "3e0362ab25a8f690d9e3110d588dd0ff8b1254e058141ec40df0a5369ef261e4",
+      "bytes": 1816313
+    },
+    {
+      "file": "regression_runs.csv",
+      "source": "outputs/repair_no_retrain/regression/regression_runs.csv",
+      "sha256": "f565ebe5afa3ceb70dd8b8cb00cc20df9b161da61d4c78644ca72efb6b182e69",
+      "bytes": 3270
+    },
+    {
+      "file": "regression_history.csv",
+      "source": "outputs/repair_no_retrain/regression/regression_history.csv",
+      "sha256": "aca6bc1d12b6598a0b258dbe390ff2f5b51a170c43a2a961f04c19dbb617681a",
+      "bytes": 69664
+    },
+    {
+      "file": "regression_summary.json",
+      "source": "outputs/repair_no_retrain/regression/regression_summary.json",
+      "sha256": "981ecfc619ee199a4a83e04de1b3be4459f098d94f75330835c1bfb360575a5e",
+      "bytes": 13172
+    },
+    {
+      "file": "procrustes_summary.json",
+      "source": "outputs/repair_no_retrain/procrustes/summary.json",
+      "sha256": "daa89a01a4370e3abfa5121bbcf4ac790f6f5b8e9ca91aed377fcb51f9aa7ec6",
+      "bytes": 4492
+    },
+    {
+      "file": "procrustes_per_sample.csv.gz",
+      "source": "outputs/repair_no_retrain/procrustes/per_sample.csv",
+      "sha256": "6568901154e5ddf8d048b07df0d2c559c67e1815dcc3d3ab8451f0cec69c2a84",
+      "bytes": 2459656
+    },
+    {
+      "file": "figures/fig_ddim_rmse_vs_steps.png",
+      "source": "outputs/repair_no_retrain/ddim_repaired/plots/rmse_vs_steps.png",
+      "sha256": "4760ecc634dd154b3799882c34735fe887669a52bb3f36570fb4bba9d2cc59ed",
+      "bytes": 66602
+    },
+    {
+      "file": "figures/fig_ddim_violation_vs_steps.png",
+      "source": "outputs/repair_no_retrain/ddim_repaired/plots/violation_vs_steps.png",
+      "sha256": "bab3d892601c3b92b9cbaeb27fc8defe6c7465c1fa85eef0dbb6104416648d0e",
+      "bytes": 57863
+    },
+    {
+      "file": "figures/fig_ddim_delta_hist.png",
+      "source": "outputs/repair_no_retrain/ddim_repaired/plots/delta_rmse_hist.png",
+      "sha256": "218d86ffd560d8d363d97c027d1ec52702057a9b95c60c824052ef6af72f8c60",
+      "bytes": 34604
+    },
+    {
+      "file": "figures/fig_latent_radial_gain.png",
+      "source": "outputs/repair_no_retrain/latent_analysis/plots/radial_gain_hist.png",
+      "sha256": "84a03c02b53596e7481b7a138b471988a05c17b9a9ab5ac827266caf3931fe76",
+      "bytes": 21071
+    },
+    {
+      "file": "figures/fig_latent_sigma_max.png",
+      "source": "outputs/repair_no_retrain/latent_analysis/plots/sigma_max_hist.png",
+      "sha256": "d75b27b2f777ca70c24c5be8145bda9345afd0b855038130b97ff721df34b4f4",
+      "bytes": 23122
+    },
+    {
+      "file": "figures/fig_latent_condition_number.png",
+      "source": "outputs/repair_no_retrain/latent_analysis/plots/condition_number_hist.png",
+      "sha256": "c22ec909d168766a49014b784b7529b1147cae1744bde542b9ed3852c7394966",
+      "bytes": 22905
+    },
+    {
+      "file": "figures/fig_latent_boundary_stress.png",
+      "source": "outputs/repair_no_retrain/latent_analysis/plots/boundary_stress.png",
+      "sha256": "a303f4429e14adaa4c7e5002eda751d261a1cbde36ef512bc2114440c28b2c1f",
+      "bytes": 63043
+    },
+    {
+      "file": "figures/fig_regression_curves.png",
+      "source": "outputs/repair_no_retrain/regression/plots/regression_curves.png",
+      "sha256": "e96201e9974ad876a8e32b471844de69d6c7b8d2fe52e551a9ab770b4e58f49c",
+      "bytes": 116466
+    },
+    {
+      "file": "figures/fig_regression_comparison.png",
+      "source": "outputs/repair_no_retrain/regression/plots/regression_comparison.png",
+      "sha256": "37491b3a83d2d87019f7c46d2e7272bbf8d7fd3d9b4029a1cf53532729871d60",
+      "bytes": 40400
+    },
+    {
+      "file": "figures/fig_procrustes_levels.png",
+      "source": "outputs/repair_no_retrain/procrustes/plots/alignment_levels.png",
+      "sha256": "d8a63a7e5e6ac72052b3ad01b306ad06cf9a46dc467d95843bc21351d543abdf",
+      "bytes": 42135
+    },
+    {
+      "file": "figures/fig_procrustes_components.png",
+      "source": "outputs/repair_no_retrain/procrustes/plots/components.png",
+      "sha256": "15febf05992ec52b466b2c8fea1bc41b57031b86085184a3d920126329e99a7d",
+      "bytes": 32830
+    }
+  ]
+}

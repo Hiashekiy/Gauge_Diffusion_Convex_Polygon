@@ -1,0 +1,228 @@
+{
+  "phase": 0,
+  "purpose": "checkpoint inventory for the no-retrain repair round",
+  "git": {
+    "branch": "main",
+    "head": "b2d47927bd9b060cabb7d18f2c2867de9edfb623",
+    "short": "b2d4792",
+    "status_short": "M experiments/gauge_polygon_star/diffusion/ddim.py\n?? experiments/gauge_polygon_star/repair/\n?? experiments/gauge_polygon_star/tests/test_ddim.py",
+    "log": [
+      "b2d4792 Update recorded git baseline SHA in REPORT.md",
+      "9c1b4b7 Reorganise project: committed evidence bundle, docs, cleanup",
+      "069d222 Fix metric bar chart labelling, add bar re-render + error-decomposition figures, README update",
+      "034d682 Clarify recorded git SHA in REPORT.md",
+      "d65f7c2 Record delivery git SHA in REPORT.md"
+    ]
+  },
+  "environment": {
+    "python": "3.10.19",
+    "executable": "E:\\CondaEnvData\\envs\\GGMPC\\python.exe",
+    "platform": "win32",
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "torch": "2.9.1+cu126",
+    "matplotlib": "3.10.7",
+    "pandas": "2.3.3",
+    "cuda_available": true,
+    "cuda_device": "NVIDIA GeForce RTX 4070",
+    "torch_cuda": "12.6"
+  },
+  "commands": {
+    "inventory": "python -m experiments.gauge_polygon_star.repair.inventory --dataset <ds>"
+  },
+  "dataset": {
+    "dir": "outputs\\gauge_polygon_star\\data\\dataset_20261203_181659",
+    "train_npz_sha256": "c0d31afd1cb4053a351b53befc8ec8834f91f20bbed56ed713b06c41066d5c39",
+    "splits": {
+      "ood": {
+        "bytes": 1724138,
+        "sha256": "f17f522d1beefe16639607fdbaeb721f777eaaa24f024b6eaae9340f844b80c9"
+      },
+      "test": {
+        "bytes": 1719424,
+        "sha256": "e76d2ab9c5b407825e019f7351c29e684311306d71cf42ce41b078f39cf8d2e6"
+      },
+      "train": {
+        "bytes": 16003787,
+        "sha256": "c0d31afd1cb4053a351b53befc8ec8834f91f20bbed56ed713b06c41066d5c39"
+      },
+      "val": {
+        "bytes": 1610004,
+        "sha256": "c40c3a26ad0c7da95fb42f40d9daafb4ae5b29b03beb095ca64e154d17efbd7e"
+      }
+    }
+  },
+  "checkpoint_counts": {
+    "gauge": 3,
+    "raw": 3,
+    "total": 6
+  },
+  "missing": [],
+  "noise_schedules": {
+    "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9": {
+      "num_timesteps": 1000,
+      "schedule": "cosine",
+      "cosine_s": 0.008,
+      "abar_min": 0.001,
+      "abar_sha256": "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9",
+      "abar_0": 0.9999586939811707,
+      "abar_last": 0.0010000000474974513,
+      "clamp_starts_at_t": 979,
+      "n_clamped_steps": 21,
+      "max_rel_index_gap": 0.3126917445302947,
+      "max_rel_index_gap_t": 1,
+      "terminal_prev_is_one": true,
+      "ddim_transition_gaps": {
+        "10": {
+          "max_abs_rel_noise_gap": 0.009137286456594507,
+          "mean_abs_rel_noise_gap": 0.002560806533949288
+        },
+        "20": {
+          "max_abs_rel_noise_gap": 0.01722228234304579,
+          "mean_abs_rel_noise_gap": 0.0030414985279009444
+        },
+        "50": {
+          "max_abs_rel_noise_gap": 0.03736155423307508,
+          "mean_abs_rel_noise_gap": 0.0036332298181232683
+        },
+        "100": {
+          "max_abs_rel_noise_gap": 0.06434822097585868,
+          "mean_abs_rel_noise_gap": 0.0040224727321237
+        },
+        "200": {
+          "max_abs_rel_noise_gap": 0.10800844167310586,
+          "mean_abs_rel_noise_gap": 0.004354636287623671
+        }
+      }
+    }
+  },
+  "reuse_policy": "All listed checkpoints are reused as-is. This round never retrains a diffusion model and never overwrites existing outputs.",
+  "checkpoints": [
+    {
+      "run": "gauge_s0_20261203_185414",
+      "method": "gauge",
+      "seed": 0,
+      "checkpoint": "outputs\\gauge_polygon_star\\runs\\gauge_s0_20261203_185414\\best.pt",
+      "sha256": "78ffdceaf5f8bca0d3df453e2adbcf4d0c8e08a1b40ad8bea007ffbd0781bbbd",
+      "bytes": 38575737,
+      "best_epoch": 788,
+      "val_loss": 0.051493394374847415,
+      "params_total": 9636628,
+      "dataset_dir": "outputs\\gauge_polygon_star\\data\\dataset_20261203_181659",
+      "dataset_train_sha256": "c0d31afd1cb4053a351b53befc8ec8834f91f20bbed56ed713b06c41066d5c39",
+      "trained_abar_sha256": "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9",
+      "abar_min": 0.001,
+      "loadable": true,
+      "forward_finite": true,
+      "load_error": "",
+      "hidden": 512,
+      "n_blocks": 8,
+      "pool_mode": "per_direction"
+    },
+    {
+      "run": "gauge_s1_20261203_185414",
+      "method": "gauge",
+      "seed": 1,
+      "checkpoint": "outputs\\gauge_polygon_star\\runs\\gauge_s1_20261203_185414\\best.pt",
+      "sha256": "7d2e6c9aa14fb0daccfd78d4c0d3468fad9e67e0ac657c69c0a72545f513a299",
+      "bytes": 38575737,
+      "best_epoch": 875,
+      "val_loss": 0.05126504302024841,
+      "params_total": 9636628,
+      "dataset_dir": "outputs\\gauge_polygon_star\\data\\dataset_20261203_181659",
+      "dataset_train_sha256": "c0d31afd1cb4053a351b53befc8ec8834f91f20bbed56ed713b06c41066d5c39",
+      "trained_abar_sha256": "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9",
+      "abar_min": 0.001,
+      "loadable": true,
+      "forward_finite": true,
+      "load_error": "",
+      "hidden": 512,
+      "n_blocks": 8,
+      "pool_mode": "per_direction"
+    },
+    {
+      "run": "gauge_s2_20261203_185414",
+      "method": "gauge",
+      "seed": 2,
+      "checkpoint": "outputs\\gauge_polygon_star\\runs\\gauge_s2_20261203_185414\\best.pt",
+      "sha256": "64591258bad991fd6d054beeb2b132e8f24960d722b386a584a55eab540830b9",
+      "bytes": 38575737,
+      "best_epoch": 713,
+      "val_loss": 0.05209922194480896,
+      "params_total": 9636628,
+      "dataset_dir": "outputs\\gauge_polygon_star\\data\\dataset_20261203_181659",
+      "dataset_train_sha256": "c0d31afd1cb4053a351b53befc8ec8834f91f20bbed56ed713b06c41066d5c39",
+      "trained_abar_sha256": "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9",
+      "abar_min": 0.001,
+      "loadable": true,
+      "forward_finite": true,
+      "load_error": "",
+      "hidden": 512,
+      "n_blocks": 8,
+      "pool_mode": "per_direction"
+    },
+    {
+      "run": "raw_s0_20261203_185414",
+      "method": "raw",
+      "seed": 0,
+      "checkpoint": "outputs\\gauge_polygon_star\\runs\\raw_s0_20261203_185414\\best.pt",
+      "sha256": "99f7f630123a54d291c989cc1821bdc8ff9cb48c9a76f4b91a351a81796d7de1",
+      "bytes": 38575737,
+      "best_epoch": 461,
+      "val_loss": 0.005202239006757736,
+      "params_total": 9636628,
+      "dataset_dir": "outputs\\gauge_polygon_star\\data\\dataset_20261203_181659",
+      "dataset_train_sha256": "c0d31afd1cb4053a351b53befc8ec8834f91f20bbed56ed713b06c41066d5c39",
+      "trained_abar_sha256": "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9",
+      "abar_min": 0.001,
+      "loadable": true,
+      "forward_finite": true,
+      "load_error": "",
+      "hidden": 512,
+      "n_blocks": 8,
+      "pool_mode": "per_direction"
+    },
+    {
+      "run": "raw_s1_20261203_185414",
+      "method": "raw",
+      "seed": 1,
+      "checkpoint": "outputs\\gauge_polygon_star\\runs\\raw_s1_20261203_185414\\best.pt",
+      "sha256": "eb54e805aa3ed7790855bb70ec303d14f3977385a5b515e9105ce780a3764ba0",
+      "bytes": 38575737,
+      "best_epoch": 435,
+      "val_loss": 0.005267255753278732,
+      "params_total": 9636628,
+      "dataset_dir": "outputs\\gauge_polygon_star\\data\\dataset_20261203_181659",
+      "dataset_train_sha256": "c0d31afd1cb4053a351b53befc8ec8834f91f20bbed56ed713b06c41066d5c39",
+      "trained_abar_sha256": "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9",
+      "abar_min": 0.001,
+      "loadable": true,
+      "forward_finite": true,
+      "load_error": "",
+      "hidden": 512,
+      "n_blocks": 8,
+      "pool_mode": "per_direction"
+    },
+    {
+      "run": "raw_s2_20261203_185414",
+      "method": "raw",
+      "seed": 2,
+      "checkpoint": "outputs\\gauge_polygon_star\\runs\\raw_s2_20261203_185414\\best.pt",
+      "sha256": "3baeb2bd052c443a7719c99ce756d0a050f58b44285fe92be5e990b65620d4e6",
+      "bytes": 38575737,
+      "best_epoch": 475,
+      "val_loss": 0.0040308494120836254,
+      "params_total": 9636628,
+      "dataset_dir": "outputs\\gauge_polygon_star\\data\\dataset_20261203_181659",
+      "dataset_train_sha256": "c0d31afd1cb4053a351b53befc8ec8834f91f20bbed56ed713b06c41066d5c39",
+      "trained_abar_sha256": "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9",
+      "abar_min": 0.001,
+      "loadable": true,
+      "forward_finite": true,
+      "load_error": "",
+      "hidden": 512,
+      "n_blocks": 8,
+      "pool_mode": "per_direction"
+    }
+  ]
+}

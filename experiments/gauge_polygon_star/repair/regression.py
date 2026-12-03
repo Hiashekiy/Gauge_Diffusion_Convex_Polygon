@@ -1,4 +1,4 @@
-﻿"""Phase 3: fair deterministic regression probes (no DDPM retraining).
+"""Phase 3: fair deterministic regression probes (no DDPM retraining).
 
 Three probes share the *same* condition encoder, the *same* denoiser
 architecture (parameter difference 0 %) and the same budget; only the loss and
@@ -142,7 +142,7 @@ def run_probe(name: str, spec: dict, splits, scalers, seeds, args, device) -> tu
                 torch.nn.utils.clip_grad_norm_(params, args.grad_clip)
                 opt.step()
                 sched.step()
-                running += float(loss)
+                running += loss.item()
                 nb += 1
             with torch.no_grad():
                 cond = encoder(val.edge_feats[v_idx_dev], val.edge_mask[v_idx_dev],

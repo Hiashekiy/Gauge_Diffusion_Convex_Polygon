@@ -1,0 +1,113 @@
+{
+  "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9": {
+    "fingerprint": {
+      "num_timesteps": 1000,
+      "schedule": "cosine",
+      "cosine_s": 0.008,
+      "abar_min": 0.001,
+      "abar_sha256": "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9",
+      "abar_0": 0.9999586939811707,
+      "abar_last": 0.0010000000474974513,
+      "clamp_starts_at_t": 979,
+      "n_clamped_steps": 21,
+      "max_rel_index_gap": 0.3126917445302947,
+      "max_rel_index_gap_t": 1,
+      "terminal_prev_is_one": true,
+      "ddim_transition_gaps": {
+        "10": {
+          "max_abs_rel_noise_gap": 0.009137286456594507,
+          "mean_abs_rel_noise_gap": 0.002560806533949288
+        },
+        "20": {
+          "max_abs_rel_noise_gap": 0.01722228234304579,
+          "mean_abs_rel_noise_gap": 0.0030414985279009444
+        },
+        "50": {
+          "max_abs_rel_noise_gap": 0.03736155423307508,
+          "mean_abs_rel_noise_gap": 0.0036332298181232683
+        },
+        "100": {
+          "max_abs_rel_noise_gap": 0.06434822097585868,
+          "mean_abs_rel_noise_gap": 0.0040224727321237
+        },
+        "200": {
+          "max_abs_rel_noise_gap": 0.10800844167310586,
+          "mean_abs_rel_noise_gap": 0.004354636287623671
+        }
+      }
+    },
+    "npy": "outputs\\repair_no_retrain\\schedule\\abar_315ea40b5d5a.npy",
+    "runs": [
+      "gauge_s0_20261203_185414",
+      "gauge_s1_20261203_185414",
+      "gauge_s2_20261203_185414",
+      "raw_s0_20261203_185414",
+      "raw_s1_20261203_185414",
+      "raw_s2_20261203_185414"
+    ],
+    "consistency": {
+      "checkpoint_runs": [
+        "gauge_s0_20261203_185414",
+        "gauge_s1_20261203_185414",
+        "gauge_s2_20261203_185414",
+        "raw_s0_20261203_185414",
+        "raw_s1_20261203_185414",
+        "raw_s2_20261203_185414"
+      ],
+      "fingerprint": {
+        "num_timesteps": 1000,
+        "schedule": "cosine",
+        "cosine_s": 0.008,
+        "abar_min": 0.001,
+        "abar_sha256": "315ea40b5d5af8f937ae511a923def3be555c6dd924a1bed70d8e862e6060ee9",
+        "abar_0": 0.9999586939811707,
+        "abar_last": 0.0010000000474974513,
+        "clamp_starts_at_t": 979,
+        "n_clamped_steps": 21,
+        "max_rel_index_gap": 0.3126917445302947,
+        "max_rel_index_gap_t": 1,
+        "terminal_prev_is_one": true,
+        "ddim_transition_gaps": {
+          "10": {
+            "max_abs_rel_noise_gap": 0.009137286456594507,
+            "mean_abs_rel_noise_gap": 0.002560806533949288
+          },
+          "20": {
+            "max_abs_rel_noise_gap": 0.01722228234304579,
+            "mean_abs_rel_noise_gap": 0.0030414985279009444
+          },
+          "50": {
+            "max_abs_rel_noise_gap": 0.03736155423307508,
+            "mean_abs_rel_noise_gap": 0.0036332298181232683
+          },
+          "100": {
+            "max_abs_rel_noise_gap": 0.06434822097585868,
+            "mean_abs_rel_noise_gap": 0.0040224727321237
+          },
+          "200": {
+            "max_abs_rel_noise_gap": 0.10800844167310586,
+            "mean_abs_rel_noise_gap": 0.004354636287623671
+          }
+        }
+      },
+      "abar_from_betas_max_abs_dev_outside_clamp": 3.279908177278301e-07,
+      "abar_from_betas_max_abs_dev_inside_clamp": 0.000999997618761938,
+      "posterior_coef1_max_rel_dev_outside_clamp": 0.0007918289920946355,
+      "posterior_coef1_max_rel_dev_inside_clamp": 3.1622778624296184e+28,
+      "posterior_coef1_max_abs_dev_inside_clamp": 0.03162277862429619,
+      "posterior_coef2_max_rel_dev_outside_clamp": 1.6138732687619362e-07,
+      "posterior_coef2_max_rel_dev_inside_clamp": 0.9683774262666702,
+      "posterior_coef2_max_abs_dev_inside_clamp": 0.9683774262666702,
+      "posterior_var_max_rel_dev_outside_clamp": 0.0007918690696078292,
+      "posterior_var_max_rel_dev_inside_clamp": 9.990000128746032e+29,
+      "posterior_var_max_abs_dev_inside_clamp": 0.9990000128746033,
+      "beta_eff_max_rel_dev_outside_clamp": 0.0007918901939747523,
+      "beta_eff_max_rel_dev_inside_clamp": 9.990000128746032e+29,
+      "beta_code_vs_effective_inside_clamp": {
+        "code_beta_max": 0.9990000128746033,
+        "effective_beta_max": 0.06603548744074605
+      },
+      "ddim_independent_of_posterior": true
+    }
+  }
+}

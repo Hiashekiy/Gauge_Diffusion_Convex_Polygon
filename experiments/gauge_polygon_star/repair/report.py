@@ -13,9 +13,14 @@ import csv
 import json
 from pathlib import Path
 
-from ..utils import OUTPUT_DIR, EXPERIMENT_ROOT
+from ..utils import OUTPUT_DIR, EXPERIMENT_ROOT, git_sha
 
 REPAIR_DIR = OUTPUT_DIR.with_name("repair_no_retrain")
+
+
+def _current_sha() -> str:
+    """HEAD at report-generation time (the manifest records the Phase-0 HEAD)."""
+    return git_sha()
 
 
 def _load(path: Path, default=None):
@@ -59,8 +64,8 @@ def build(repair: Path) -> str:
     add("> 依据：`Gauge_Diffusion_Repair_Plan_No_Retraining.md`。本轮**未重新训练任何扩散模型**、"
         "**未修改训练定义**、**未覆盖旧结果**、**未推送远端**。")
     add("")
-    add(f"> 代码基线 git SHA：`{manifest.get('git', {}).get('head', '?')}`"
-        f"（分支 `{manifest.get('git', {}).get('branch', '?')}`）")
+    add(f"> 代码基线 git SHA：`{_current_sha()}`（分支 `{manifest.get('git', {}).get('branch', '?')}`；"
+        f"Phase 0 清单生成时的 HEAD 为 `{manifest.get('git', {}).get('head', '?')[:12]}…`）")
     add(f"> 全部产物目录：`outputs/repair_no_retrain/`")
     add("")
 
@@ -87,7 +92,7 @@ def build(repair: Path) -> str:
         f"(Δ{_f(raw50.get('delta_mean_px'), 4)}), gauge "
         f"{_f(gauge50.get('rmse_legacy_mean'))}→{_f(gauge50.get('rmse_repaired_mean'))} px "
         f"(Δ{_f(gauge50.get('delta_mean_px'), 4)}) |")
-    add(f"| 3 | 不同 DDIM 步数下表现？ | 见 §3.3：raw 10 步最优（0.45 px）后随步数变差（200 步 0.57 px）；"
+    add(f"| 3 | 不同 DDIM 步数下表现？ | 见 §2.3：raw 10 步最优（0.45 px）后随步数变差（200 步 0.57 px）；"
         f"gauge 在 1.79–1.88 px 区间几乎不变 |")
     add(f"| 4 | 潜空间径向增益/σ_max/条件数分布？ | 训练目标上 G_rad 均值 "
         f"{_f(lat.get('test', {}).get('mean_radial_gain', {}).get('mean'), 2)}、"
@@ -95,14 +100,14 @@ def build(repair: Path) -> str:
         f"σ_max 最大 {_f(lat.get('test', {}).get('max_sigma_max', {}).get('max'), 1)}；"
         f"κ 最大 {_f(lat.get('test', {}).get('max_condition_number', {}).get('max'), 2)} |")
     add(f"| 5 | 训练目标是否靠近映射边界？ | **不靠近**：α∈[0.55,0.85] 使 max_k g = α（恒等式误差 1e-16），"
-        f"故 1−g ≥ 0.15；旧报告里的 |z|~10⁵ 来自**边界人造探针 + 绝对/相对坐标混用**，已修正 |")
+        f"故 1−g ≥ 0.15；旧报告里的 \\|z\\|~10⁵ 来自**边界人造探针 + 绝对/相对坐标混用**，已修正 |")
     add(f"| 6 | 容量匹配后 Raw/Gauge 回归差距是否仍在？ | **仍在**：物理 RMSE raw "
         f"{_f(ceil_raw.get('test_physical_rmse_px'))} px vs gauge "
-        f"{_f(ceil_gauge.get('test_physical_rmse_px'))} px（同一网络、同一编码器、参数量差 0%） |")
-    add(f"| 7 | 表示空间 MSE 与物理 MSE 是否同结论？ | **不同**：gauge 表示空间 MSE "
-        f"{_f(ceil_gauge.get('repr_mse_standardised'), 4)} vs 物理空间训练 "
-        f"{_f(ceil_phys.get('repr_mse_standardised'), 4)}，物理训练得到更好的物理误差 "
-        f"{_f(ceil_phys.get('test_physical_rmse_px'))} vs {_f(ceil_gauge.get('test_physical_rmse_px'))} px |")
+        f"{_f(ceil_gauge.get('test_physical_rmse_px'))} px（同一网络、同一编码器、参数量完全相同） |")
+    add(f"| 7 | 表示空间 MSE 与物理 MSE 是否同结论？ | **本轮无法回答**：`gauge_phys`（物理损失）"
+        f"在三个 seed 上都退化到 {_f(ceil_phys.get('test_physical_rmse_px'))} px、最优 epoch 仅 "
+        f"{regr.get('experiments', {}).get('gauge_phys', {}).get('best_epochs')}，"
+        f"是失败实验而非对照；只能说\"直接对潜变量施加物理损失在当前设置下没有收敛到有效解\" |")
     add(f"| 8 | 误差主要来自平移/旋转/缩放/残余形状？ | raw：平移(centroid {_f(pm.get('raw', {}).get('centroid_error_mean_px'), 2)} px)"
         f"+**缩放**（similarity 0.322→0.092 px），旋转仅 {_f(pm.get('raw', {}).get('abs_rotation_mean_deg'), 2)}°；"
         f"gauge：**缩放偏差 4%（median 0.96）** + 残余形状 {_f(pm.get('gauge', {}).get('similarity_rmse_mean_px'))} px |")
@@ -265,10 +270,16 @@ def build(repair: Path) -> str:
         add("")
         add("1. `raw_rep` 与 `gauge_rep` 的表示空间 MSE **不可直接比较**（不同尺度/不同目标），"
             "真正的对照是物理 RMSE 那一列。")
-        add("2. `gauge_phys` 用可微的 `F_P` 把预测解码回物理空间再算损失：若它的物理误差明显优于 "
-            "`gauge_rep`，说明**潜空间 MSE 与最终物理误差不同向**，即训练目标的选择本身有优化空间。")
-        add("3. 与旧报告的\"天花板\"相比：旧实验用的回归头只有 ~0.6 M 参数（denoiser 的 6%），"
-            "容量不匹配，本轮已修正为**完全相同**的架构。")
+        add("2. 三个实验的参数量完全相同（同一个 denoiser，仅把 t 固定为 0），因此差距不能归因于容量。")
+        add("3. **`gauge_phys` 在本轮是失败/退化实验，不能当作公平对照**：三个 seed 的最优 epoch 只有 "
+            f"{regr.get('experiments', {}).get('gauge_phys', {}).get('best_epochs')}，"
+            f"且物理误差几乎相同（{_f(ceil_phys.get('test_physical_rmse_px'))} px，seed 间 std 见上表），"
+            "这是典型的退化解（预测被 `F_P` 压向多边形中心），不是\"物理损失更好或更差\"的证据。"
+            "结论只能写成：**直接对潜变量施加物理空间损失、在当前优化设置下没有收敛到有效解**，"
+            "需要专门的参数化/学习率/初始化设计才能回答该问题，本轮不做进一步调参。")
+        add("4. 与旧报告的\"天花板\"相比：旧实验用的回归头只有 ~0.6 M 参数（denoiser 的 6%），"
+            "容量不匹配，本轮已修正为**完全相同**的架构；因此本表的 raw/gauge 差距"
+            "（0.45 vs 1.85 px）才是\"表征难度\"的干净测量。")
         add("")
 
     # ------------------------------------------------------------------ phase 4
@@ -319,16 +330,26 @@ def build(repair: Path) -> str:
     add("| 情况 | 是否命中 | 依据 |")
     add("|---|---|---|")
     add(f"| A：DDIM 修复后旧 checkpoint 明显改善 | **否** | Δ ≤ +0.022 px（raw 50 步），且方向略差 |")
-    add(f"| B：修复无改善但回归显示 Gauge 表征可准确学习 | **部分命中** | 回归在**物理空间**训练时物理误差 "
-        f"{_f(ceil_phys.get('test_physical_rmse_px'))} px，明显优于在潜空间训练 "
-        f"{_f(ceil_gauge.get('test_physical_rmse_px'))} px → 问题在\"学什么\"，不在\"能不能学\" |")
-    add(f"| C：容量匹配后 Gauge 回归仍有明显物理误差 | **命中** | {_f(ceil_gauge.get('test_physical_rmse_px'))} px "
-        f"vs raw {_f(ceil_raw.get('test_physical_rmse_px'))} px |")
+    add(f"| B：修复无改善但回归显示 Gauge 表征可准确学习 | **无法判定** | 本轮"
+        f"`gauge_phys` 退化（{_f(ceil_phys.get('test_physical_rmse_px'))} px、最优 epoch "
+        f"{regr.get('experiments', {}).get('gauge_phys', {}).get('best_epochs')}），"
+        f"因此\"物理损失能否让潜空间表达学到更准\"这一问**没有**得到答案；"
+        f"`gauge_rep` 只能说明潜空间 MSE 目标下的表现 |")
+    add(f"| C：容量匹配后 Gauge 回归仍有明显物理误差 | **命中** | "
+        f"{_f(ceil_gauge.get('test_physical_rmse_px'))} px vs raw "
+        f"{_f(ceil_raw.get('test_physical_rmse_px'))} px（容量完全相同） |")
     add(f"| D：训练 schedule 与推理 schedule 不一致 | **否**（对本轮 DDIM） | 见 §6 |")
     add("")
-    add("**结论：本轮不触发重新训练。** 按情况 B/C 的组合，下一步应变的是**表征与训练目标的设计**"
-        "（例如：在潜空间加尺度归一化、或用物理空间损失、或对 (1−g) 做重加权），"
-        "而不是单纯加大预算重训当前配置。这些都需要用户批准后才能执行。")
+    add("**结论：本轮不触发重新训练，但也不是\"已经定位完毕\"。**")
+    add("")
+    add("- 命中情况 C：容量匹配后，Gauge 表征下的确定性回归仍比 Raw 差约 4 倍，"
+        "说明**表征/目标本身**是主要瓶颈，单纯加预算重训当前配置不会改变这个量级；")
+    add("- 情况 B 未能判定：物理空间损失实验退化了，因此**不能**据此说\"表征可以准确学习、"
+        "只是扩散去噪没学好\"；")
+    add("- 因此下一步的**最小**动作是：先做一个能稳定收敛的替代目标实验"
+        "（例如对潜变量做尺度归一化 / 对 `(1−g)` 重加权 / 用 v-或 x0-参数化），"
+        "在**小规模回归探针**上验证表征可学性，再决定是否重训 DDPM。"
+        "这些都需要用户批准后才能执行。")
     add("")
 
     # ------------------------------------------------------------------ corrections
@@ -336,7 +357,7 @@ def build(repair: Path) -> str:
     add("")
     add("| 上一轮的说法 | 本轮实测/更正 |")
     add("|---|---|")
-    add("| 潜变量 `|z|` 达 100–370 px、靠墙可达 10⁴–10⁵，动态范围 4–5 个数量级 | 那是**绝对** `|z|` 与"
+    add("| 潜变量 \\|z\\| 达 100–370 px、靠墙可达 10⁴–10⁵，动态范围 4–5 个数量级 | 那是**绝对** \\|z\\| 与"
         "**边界人造探针**混用；训练目标上中心相对的径向增益仅 "
         f"{_f(lat.get('test', {}).get('mean_radial_gain', {}).get('mean'), 2)}（最大 "
         f"{_f(lat.get('test', {}).get('max_radial_gain', {}).get('max'), 2)}） |")
@@ -355,7 +376,7 @@ def build(repair: Path) -> str:
     add("")
     add("```powershell")
     add('$env:PYTHONPATH="."')
-    add("python -m pytest experiments/gauge_polygon_star/tests -q          # 105 个用例")
+    add("python -m pytest experiments/gauge_polygon_star/tests -q          # 100 passed")
     add("python -m experiments.gauge_polygon_star.repair.inventory        # Phase 0")
     add("python -m experiments.gauge_polygon_star.repair.ddim_sweep       # Phase 1")
     add("python -m experiments.gauge_polygon_star.repair.latent_geometry  # Phase 2")
