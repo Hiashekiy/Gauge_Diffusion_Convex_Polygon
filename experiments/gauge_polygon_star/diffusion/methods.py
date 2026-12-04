@@ -52,6 +52,32 @@ def uses_latent_target(method: str) -> bool:
     return trained_method(method) in LATENT_METHODS
 
 
+def check_decode_method(bundle_method: str, requested: str | None) -> str:
+    """Resolve the decode method, refusing to decode outside the checkpoint family.
+
+    The reverse process always follows the checkpoint that produced the sample: its
+    training method decides whether the diffusion variable is a physical star or an
+    inverse-mapped latent.  Decoding with a method from the other family would apply a
+    denormalisation to a variable that was never standardised that way, which used to
+    happen silently.  raw and raw_projection stay interchangeable because they share one
+    checkpoint and projection is post-processing only; the requested spelling is preserved
+    so that the projection metrics are still reported.
+    """
+    trained = trained_method(bundle_method)
+    if requested is None:
+        return bundle_method
+    resolved = trained_method(requested)
+    if resolved != trained:
+        wanted = "the inverse-mapped latent" if uses_latent_target(trained) else "the physical star"
+        got = "an inverse-mapped latent" if uses_latent_target(resolved) else "a physical star"
+        raise ValueError(
+            f"cannot decode a {bundle_method!r} sample with method {requested!r}: the reverse "
+            f"process follows the checkpoint training method {trained!r}, whose diffusion "
+            f"variable is {wanted}, but {requested!r} decodes {got} variable"
+        )
+    return requested
+
+
 def halfspaces_from_arrays(arrays: dict, i: int, canvas_size: float = CANVAS_SIZE) -> Halfspaces:
     m = int(arrays["edge_count"][i])
     return Halfspaces(

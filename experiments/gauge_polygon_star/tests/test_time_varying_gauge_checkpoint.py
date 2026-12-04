@@ -47,6 +47,8 @@ def _checkpoint(
     time_varying: bool = True,
     with_schedule: bool = True,
     with_input_scaler: bool = True,
+    with_latent_scaler: bool = True,
+    schedule_sha: str | None = "synthetic",
     config_flag: bool = True,
     alias_matches: bool = True,
     schedule_num_timesteps: int | None = NUM_TIMESTEPS,
@@ -71,13 +73,16 @@ def _checkpoint(
         "seed": 0,
     }
     if time_varying:
-        payload["latent_scaler"] = latent_scaler.to_dict()
-        if not alias_matches:
-            payload["latent_scaler"] = {"mean": [0.0, 0.0], "std": [1.0, 1.0], "eps": 1e-8}
+        if with_latent_scaler:
+            payload["latent_scaler"] = latent_scaler.to_dict()
+            if not alias_matches:
+                payload["latent_scaler"] = {"mean": [0.0, 0.0], "std": [1.0, 1.0], "eps": 1e-8}
         if with_input_scaler:
             payload["gauge_input_scaler"] = input_scaler.to_dict()
         if with_schedule:
-            payload["gauge_schedule"] = schedule.to_dict()
+            record = schedule.to_dict()
+            record["calibration_dataset_sha256"] = schedule_sha
+            payload["gauge_schedule"] = record
     path = workdir / name
     torch.save(payload, path)
     return path, latent_scaler, input_scaler, schedule
@@ -133,10 +138,37 @@ def test_timestep_mismatch_is_rejected(workdir):
         load_bundle(path, device="cpu")
 
 
-def test_num_timesteps_is_inferred_when_absent(workdir):
+def test_missing_schedule_horizon_is_rejected(workdir):
     path, _, _, _ = _checkpoint(workdir, schedule_num_timesteps=None)
-    bundle = load_bundle(path, device="cpu")
-    assert bundle.gauge_schedule.num_timesteps == NUM_TIMESTEPS
+    with pytest.raises(ValueError, match="without num_timesteps"):
+        load_bundle(path, device="cpu")
+
+
+def test_missing_latent_scaler_is_rejected(workdir):
+    path, _, _, _ = _checkpoint(workdir, with_latent_scaler=False)
+    with pytest.raises(ValueError, match="is missing 'latent_scaler'"):
+        load_bundle(path, device="cpu")
+
+
+def test_missing_calibration_fingerprint_is_rejected(workdir):
+    path, _, _, _ = _checkpoint(workdir, schedule_sha=None)
+    with pytest.raises(ValueError, match="no calibration_dataset_sha256"):
+        load_bundle(path, device="cpu")
+
+
+def test_empty_calibration_fingerprint_is_rejected(workdir):
+    path, _, _, _ = _checkpoint(workdir, schedule_sha="")
+    with pytest.raises(ValueError, match="no calibration_dataset_sha256"):
+        load_bundle(path, device="cpu")
+
+
+def test_non_dict_gauge_schedule_is_rejected(workdir):
+    path, _, _, _ = _checkpoint(workdir)
+    payload = torch.load(path, map_location="cpu", weights_only=False)
+    payload["gauge_schedule"] = 40.0
+    torch.save(payload, path)
+    with pytest.raises(ValueError, match="expected the serialised schedule dict"):
+        load_bundle(path, device="cpu")
 
 
 def test_inconsistent_scaler_alias_is_rejected(workdir):

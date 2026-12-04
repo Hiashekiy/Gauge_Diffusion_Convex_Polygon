@@ -14,10 +14,11 @@ The whole batch is processed in one vectorised pass: every sample keeps its own
 polygon and its own ``lambda_i``.  Padding never enters the max and never divides
 (its ``d`` slot is replaced by 1 before the division and then masked out of the max).
 
-No NumPy, no SciPy, no host synchronisation happens here.  Callers that need to
-reject a broken batch (non-positive ``d`` on a valid edge, a sample with no edges)
-call :func:``validate_geometry`` explicitly — that check does synchronise, so it is
-kept out of the training hot path.
+No NumPy and no SciPy are used.  The only host synchronisation on the hot path is the
+boolean check that validates the expansion factor, which rejects a non-finite or
+sub-normal lambda instead of letting NaN reach the batch.  Callers that need to reject
+a broken batch (non-positive ``d`` on a valid edge, a sample with no edges) call
+:func:`validate_geometry` explicitly, since that check synchronises on every call.
 """
 
 from __future__ import annotations
@@ -102,6 +103,39 @@ def gauge_values(
     return _gauge_from(z - centre[:, None, :], normals, d, mask)
 
 
+def _prepare_lambda(lam, z: torch.Tensor) -> torch.Tensor:
+    """One expansion factor per sample, validated: finite, >= 1, scalar or shape (B,).
+
+    The two checks are boolean reductions, so they cost one host synchronisation per call;
+    a non-finite or sub-normal factor would otherwise turn the whole batch into NaN.
+    """
+    lam_t = torch.as_tensor(lam, dtype=z.dtype, device=z.device)
+    if lam_t.dim() == 0:
+        lam_t = lam_t.reshape(1)
+    elif lam_t.dim() != 1:
+        raise GeometryError(
+            f"lambda must be a scalar or have shape (B,), got {tuple(lam_t.shape)}"
+        )
+    if lam_t.numel() == 1:
+        lam_t = lam_t.expand(z.shape[0])
+    elif lam_t.numel() != z.shape[0]:
+        raise GeometryError(
+            f"lambda must have one value per sample ({z.shape[0]}), got {lam_t.numel()}"
+        )
+    non_finite = ~torch.isfinite(lam_t)
+    if bool(non_finite.any()):
+        raise GeometryError(
+            f"lambda must be finite, got {int(non_finite.sum())} non-finite value(s)"
+        )
+    below = lam_t < 1.0
+    if bool(below.any()):
+        raise GeometryError(
+            f"lambda must be >= 1, got {int(below.sum())} value(s) below 1 "
+            f"(min {float(lam_t.min()):.6g})"
+        )
+    return lam_t
+
+
 def expanded_forward(
     z: torch.Tensor,
     edge_feats: torch.Tensor,
@@ -118,13 +152,7 @@ def expanded_forward(
     Output keeps the dtype and device of ``z``.
     """
     normals, d, centre, mask = _geometry(z, edge_feats, edge_mask, globals_, canvas_size)
-    lam_t = torch.as_tensor(lam, dtype=z.dtype, device=z.device).reshape(-1)
-    if lam_t.numel() == 1:
-        lam_t = lam_t.expand(z.shape[0])
-    if lam_t.numel() != z.shape[0]:
-        raise GeometryError(
-            f"lambda must have one value per sample ({z.shape[0]}), got {lam_t.numel()}"
-        )
+    lam_t = _prepare_lambda(lam, z)
     rel = z - centre[:, None, :]
     g = _gauge_from(rel, normals, d, mask)
     scale = 1.0 + g / lam_t[:, None]
@@ -143,21 +171,17 @@ def expanded_inverse(
 ) -> torch.Tensor:
     """``F_{P,lambda}^{-1}(x)``, shape (B, K, 2); raises if any point is outside ``P_lambda``."""
     normals, d, centre, mask = _geometry(x, edge_feats, edge_mask, globals_, canvas_size)
-    lam_t = torch.as_tensor(lam, dtype=x.dtype, device=x.device).reshape(-1)
-    if lam_t.numel() == 1:
-        lam_t = lam_t.expand(x.shape[0])
-    if lam_t.numel() != x.shape[0]:
-        raise GeometryError(
-            f"lambda must have one value per sample ({x.shape[0]}), got {lam_t.numel()}"
-        )
+    lam_t = _prepare_lambda(lam, x)
     u = x - centre[:, None, :]
     g = _gauge_from(u, normals, d, mask)
     denom = 1.0 - g / lam_t[:, None]
-    if bool((denom < min_denom).any()):
-        worst = float(denom.min())
+    bad = ~torch.isfinite(denom) | (denom < min_denom)
+    if bool(bad.any()):
+        finite = denom[torch.isfinite(denom)]
+        worst = float(finite.min()) if finite.numel() else float("nan")
         raise GeometryError(
-            f"point(s) outside the expanded inverse-map domain "
-            f"(min 1 - g/lambda = {worst:.3e} < {min_denom})"
+            f"{int(bad.sum())} point(s) outside the expanded inverse-map domain "
+            f"(min 1 - g/lambda = {worst:.3e} < {min_denom}, or non-finite)"
         )
     return centre[:, None, :] + u / denom[..., None]
 

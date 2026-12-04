@@ -9,6 +9,63 @@ from experiments.gauge_polygon_star.geometry.gauge import InverseMapDomainError
 from experiments.gauge_polygon_star.geometry.polygon import CANVAS_SIZE
 from experiments.gauge_polygon_star.tests.synthetic import make_polygons
 
+
+def test_per_sample_lambda_broadcasts_over_vertices(polygons):
+    """One lambda per sample with B != K, so the sample axis cannot hide in the vertex axis."""
+    gauge = polygons[0].to_gauge()
+    rng = np.random.default_rng(21)
+    b, k = 3, 7
+    z = rng.uniform(-0.5 * CANVAS_SIZE, 1.5 * CANVAS_SIZE, size=(b, k, 2))
+    lam = np.array([1.0, 2.5, 40.0])
+    out = gauge.forward_expanded(z, lam)
+    assert out.shape == (b, k, 2)
+    for i in range(b):
+        expected = gauge.forward_expanded(z[i], float(lam[i]))
+        np.testing.assert_allclose(out[i], expected, rtol=0.0, atol=1e-12)
+
+
+def test_per_sample_lambda_with_equal_batch_and_vertex_counts(polygons):
+    """B == K must still mean one lambda per sample, never one per vertex."""
+    gauge = polygons[0].to_gauge()
+    rng = np.random.default_rng(22)
+    b = k = 4
+    z = rng.uniform(-0.5 * CANVAS_SIZE, 1.5 * CANVAS_SIZE, size=(b, k, 2))
+    lam = np.array([1.0, 3.0, 12.0, 250.0])
+    out = gauge.forward_expanded(z, lam)
+    for i in range(b):
+        expected = gauge.forward_expanded(z[i], float(lam[i]))
+        np.testing.assert_allclose(out[i], expected, rtol=0.0, atol=1e-12)
+    reversed_out = gauge.forward_expanded(z, lam[::-1])
+    assert np.abs(out - reversed_out).max() > 1e-6
+
+
+def test_scalar_lambda_matches_a_constant_per_sample_lambda(polygons):
+    gauge = polygons[0].to_gauge()
+    rng = np.random.default_rng(23)
+    z = rng.uniform(-0.5 * CANVAS_SIZE, 1.5 * CANVAS_SIZE, size=(5, 10, 2))
+    np.testing.assert_array_equal(
+        gauge.forward_expanded(z, 4.0),
+        gauge.forward_expanded(z, np.full((5, 1), 4.0)),
+    )
+
+
+def test_per_sample_lambda_inverse_roundtrip(polygons):
+    gauge = polygons[0].to_gauge()
+    rng = np.random.default_rng(24)
+    z = rng.uniform(-0.4 * CANVAS_SIZE, 1.4 * CANVAS_SIZE, size=(4, 6, 2))
+    lam = np.array([1.0, 1.2, 7.0, 900.0])
+    back = gauge.inverse_expanded(gauge.forward_expanded(z, lam), lam)
+    np.testing.assert_allclose(back, z, rtol=1e-9, atol=1e-7)
+
+
+def test_incompatible_lambda_shape_is_rejected(polygons):
+    gauge = polygons[0].to_gauge()
+    z = np.zeros((3, 7, 2))
+    with pytest.raises(ValueError, match="does not broadcast"):
+        gauge.forward_expanded(z, np.array([1.0, 2.0]))
+    with pytest.raises(ValueError, match="does not broadcast"):
+        gauge.inverse_expanded(z, np.array([1.0, 2.0]))
+
 LAMBDAS = (1.0, 1.5, 4.0, 50.0, 5000.0)
 
 

@@ -160,3 +160,72 @@ def test_shape_validation(split):
     with pytest.raises(gauge_torch.GeometryError):
         gauge_torch.expanded_forward(z, split.edge_feats, split.edge_mask, split.globals,
                                      torch.ones(split.n + 1, dtype=torch.float64))
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_lambda_is_rejected(split, bad):
+    z = split.latent().double()
+    lam = torch.full((split.n,), bad, dtype=torch.float64)
+    with pytest.raises(gauge_torch.GeometryError, match="must be finite"):
+        gauge_torch.expanded_forward(z, split.edge_feats, split.edge_mask, split.globals, lam)
+    with pytest.raises(gauge_torch.GeometryError, match="must be finite"):
+        gauge_torch.expanded_inverse(z, split.edge_feats, split.edge_mask, split.globals, lam)
+
+
+@pytest.mark.parametrize("bad", [0.0, 0.5, 0.999])
+def test_lambda_below_one_is_rejected(split, bad):
+    z = split.latent().double()
+    lam = torch.tensor([1.0, bad, 1.0, 1.0], dtype=torch.float64)
+    with pytest.raises(gauge_torch.GeometryError, match="must be >= 1"):
+        gauge_torch.expanded_forward(z, split.edge_feats, split.edge_mask, split.globals, lam)
+    with pytest.raises(gauge_torch.GeometryError, match="must be >= 1"):
+        gauge_torch.expanded_inverse(z, split.edge_feats, split.edge_mask, split.globals, lam)
+
+
+def test_lambda_with_wrong_rank_or_length_is_rejected(split, gauge_env):
+    _, z, _ = gauge_env
+    per_vertex = torch.ones((split.n, 2), dtype=torch.float64)
+    with pytest.raises(gauge_torch.GeometryError, match="scalar or have shape"):
+        gauge_torch.expanded_forward(z, split.edge_feats, split.edge_mask, split.globals, per_vertex)
+    short = torch.ones(split.n - 2, dtype=torch.float64)
+    with pytest.raises(gauge_torch.GeometryError, match="one value per sample"):
+        gauge_torch.expanded_forward(z, split.edge_feats, split.edge_mask, split.globals, short)
+
+
+def test_inverse_rejects_non_finite_denominator(split):
+    z = split.latent().double()
+    lam = torch.full((split.n,), 2.0, dtype=torch.float64)
+    for value in (float("inf"), float("nan")):
+        broken = z.clone()
+        broken[0, 0, 0] = value
+        with pytest.raises(gauge_torch.GeometryError, match="outside the expanded inverse-map domain"):
+            gauge_torch.expanded_inverse(broken, split.edge_feats, split.edge_mask, split.globals, lam)
+
+
+def test_inverse_rejects_a_denominator_below_min_denom(split):
+    z = split.latent().double()
+    lam = torch.full((split.n,), 2.0, dtype=torch.float64)
+    with pytest.raises(gauge_torch.GeometryError, match="outside the expanded inverse-map domain"):
+        gauge_torch.expanded_inverse(z, split.edge_feats, split.edge_mask, split.globals, lam, 2.0)
+
+
+def test_lambda_validation_keeps_the_gradient_path(split):
+    z = split.latent().double().requires_grad_(True)
+    lam = torch.tensor([1.0, 2.0, 5.0, 30.0], dtype=torch.float64)
+    out = gauge_torch.expanded_inverse(
+        gauge_torch.expanded_forward(z, split.edge_feats, split.edge_mask, split.globals, lam),
+        split.edge_feats, split.edge_mask, split.globals, lam,
+    )
+    out.sum().backward()
+    assert z.grad is not None
+    assert bool(torch.isfinite(z.grad).all())
+
+
+def test_numpy_lambda_keeps_dtype_and_device(split):
+    z = split.latent().float()
+    lam = np.array([2.0, 3.0, 4.0, 5.0], dtype=np.float64)
+    out = gauge_torch.expanded_forward(z, split.edge_feats, split.edge_mask, split.globals, lam)
+    assert out.dtype == torch.float32
+    assert out.device == z.device
+    assert bool(torch.isfinite(out).all())
+

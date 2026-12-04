@@ -44,6 +44,25 @@ def _check_lambda(lam) -> np.ndarray:
         )
     return arr
 
+def _align_lambda(lam_arr: np.ndarray, gauge_shape: tuple) -> np.ndarray:
+    """Reshape a per-sample factor so it broadcasts over the vertex axes.
+
+    A 1-D factor of length B is one factor per sample, so it has to match the first axis
+    of the gauge array.  Left as (B,) it would broadcast against the last axis instead:
+    that silently requires B == K and fails with a confusing error when they differ.
+    """
+    if lam_arr.ndim == 0:
+        return lam_arr
+    if lam_arr.ndim == 1 and len(gauge_shape) >= 2 and lam_arr.shape[0] == gauge_shape[0]:
+        lam_arr = lam_arr.reshape((-1,) + (1,) * (len(gauge_shape) - 1))
+    try:
+        np.broadcast_shapes(lam_arr.shape, gauge_shape)
+    except ValueError as exc:
+        raise ValueError(
+            f"expansion factor lambda of shape {lam_arr.shape} does not broadcast against "
+            f"gauge values of shape {gauge_shape}"
+        ) from exc
+    return lam_arr
 
 class InverseMapDomainError(FloatingPointError):
     """Raised when F_P^{-1} is asked for a point that is not strictly inside P."""
@@ -142,7 +161,7 @@ class Gauge:
         lam_arr = _check_lambda(lam)
         v = z - self.center
         g = np.asarray(self.gauge(v))
-        s = 1.0 + g / lam_arr
+        s = 1.0 + g / _align_lambda(lam_arr, g.shape)
         return self.center + v / s[..., None]
 
     def inverse_expanded(self, x: np.ndarray, lam, min_denom: float = MIN_DENOM) -> np.ndarray:
@@ -151,7 +170,7 @@ class Gauge:
         lam_arr = _check_lambda(lam)
         u = x - self.center
         g = np.asarray(self.gauge(u))
-        denom = 1.0 - g / lam_arr
+        denom = 1.0 - g / _align_lambda(lam_arr, g.shape)
         bad = ~np.isfinite(denom) | (denom < min_denom)
         if np.any(bad):
             worst = float(np.nanmin(denom)) if np.size(denom) else float("nan")

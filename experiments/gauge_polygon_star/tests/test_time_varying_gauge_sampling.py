@@ -8,10 +8,20 @@ import torch
 
 from experiments.gauge_polygon_star.data.dataset import CANVAS_SIZE
 from experiments.gauge_polygon_star.diffusion.ddim import ddim_sample
-from experiments.gauge_polygon_star.diffusion.methods import DecodeContext, decode
-from experiments.gauge_polygon_star.diffusion.sample import Bundle, sample_conditions
+from experiments.gauge_polygon_star.diffusion.methods import (
+    DecodeContext,
+    check_decode_method,
+    decode,
+)
+from experiments.gauge_polygon_star.diffusion.sample import (
+    Bundle,
+    predict_polygon,
+    predict_split,
+    sample_conditions,
+)
 from experiments.gauge_polygon_star.tests.synthetic import (
     make_diffusion,
+    make_polygons,
     make_schedule,
     make_scalers,
     make_split,
@@ -138,4 +148,75 @@ def test_decode_is_inside_the_polygon():
         "gauge_time_varying", latent_scaler.norm(split.latent().numpy()), latent_scaler, ctx
     )
     assert report["max_gauge_after_decode"] <= 1.0 + 1e-9
+    assert np.isfinite(stars).all()
+
+
+def test_check_decode_method_resolves_aliases_and_rejects_families():
+    assert check_decode_method("raw", None) == "raw"
+    assert check_decode_method("raw", "raw") == "raw"
+    assert check_decode_method("raw", "raw_projection") == "raw_projection"
+    assert check_decode_method("gauge", "gauge") == "gauge"
+    assert check_decode_method("gauge_time_varying", "gauge_time_varying") == "gauge_time_varying"
+    with pytest.raises(ValueError, match="cannot decode"):
+        check_decode_method("gauge", "gauge_time_varying")
+    with pytest.raises(ValueError, match="cannot decode"):
+        check_decode_method("gauge_time_varying", "gauge")
+    with pytest.raises(ValueError, match="unknown method"):
+        check_decode_method("gauge", "nope")
+
+
+@pytest.mark.parametrize("method,time_varying", [
+    ("raw", False),
+    ("gauge", False),
+    ("gauge_time_varying", True),
+])
+def test_predict_split_decodes_with_the_checkpoint_method_by_default(method, time_varying):
+    bundle, split = _bundle(method, time_varying)
+    stars, report = predict_split(bundle, split, steps=3, seed=0)
+    assert report["method"] == method
+    assert stars.shape == (split.n, 10, 2)
+    assert np.isfinite(stars).all()
+
+
+@pytest.mark.parametrize("method", ["raw", "gauge", "gauge_time_varying"])
+def test_predict_split_rejects_a_foreign_decode_method(method):
+    bundle, split = _bundle("gauge", time_varying=False)
+    if method == "gauge":
+        stars, report = predict_split(bundle, split, steps=3, seed=0, method=method)
+        assert report["method"] == "gauge"
+        return
+    with pytest.raises(ValueError, match="cannot decode"):
+        predict_split(bundle, split, steps=3, seed=0, method=method)
+
+
+def test_predict_split_rejects_a_static_decode_of_a_time_varying_bundle():
+    bundle, split = _bundle("gauge_time_varying", time_varying=True)
+    with pytest.raises(ValueError, match="cannot decode"):
+        predict_split(bundle, split, steps=3, seed=0, method="gauge")
+    with pytest.raises(ValueError, match="cannot decode"):
+        predict_split(bundle, split, steps=3, seed=0, method="raw")
+
+
+def test_predict_split_accepts_the_raw_projection_alias():
+    bundle, split = _bundle("raw", time_varying=False)
+    stars, report = predict_split(bundle, split, steps=3, seed=0, method="raw_projection")
+    assert report["method"] == "raw_projection"
+    assert "n_vertices_projected" in report
+    assert np.isfinite(stars).all()
+
+
+def test_predict_split_is_reproducible_with_an_explicit_matching_method():
+    bundle, split = _bundle("gauge", time_varying=False)
+    a, _ = predict_split(bundle, split, steps=3, seed=5)
+    b, _ = predict_split(bundle, split, steps=3, seed=5, method="gauge")
+    np.testing.assert_array_equal(a, b)
+
+
+def test_predict_polygon_checks_the_decode_method():
+    bundle, _ = _bundle("gauge_time_varying", time_varying=True)
+    poly = make_polygons(1, seed=3)[0]
+    with pytest.raises(ValueError, match="cannot decode"):
+        predict_polygon(bundle, poly, theta=0.0, alpha=1.0, steps=2, method="gauge")
+    stars, report = predict_polygon(bundle, poly, theta=0.0, alpha=1.0, steps=2)
+    assert report["method"] == "gauge_time_varying"
     assert np.isfinite(stars).all()

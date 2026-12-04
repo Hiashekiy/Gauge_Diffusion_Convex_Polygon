@@ -22,6 +22,7 @@ from .gauge_schedule import GaugeSchedule
 from .methods import (
     DecodeContext,
     METHODS,
+    check_decode_method,
     decode,
     trained_method,
 )
@@ -113,31 +114,50 @@ def load_bundle(path: str | Path, device: str = "auto") -> Bundle:
     ).to(dev)
     method = ckpt.get("method", cfg.get("method", "gauge"))
     scaler = CoordScaler.from_dict(ckpt["scaler"])
+    if method == TIME_VARYING_METHOD:
+        for key in ("latent_scaler", "gauge_schedule", "gauge_input_scaler"):
+            if key not in ckpt:
+                raise ValueError(f"time-varying checkpoint {path} is missing {key!r}")
     if "latent_scaler" in ckpt:
         alias = CoordScaler.from_dict(ckpt["latent_scaler"])
-        if not (np.array_equal(alias.mean, scaler.mean) and np.array_equal(alias.std, scaler.std)):
+        if not (
+            np.array_equal(alias.mean, scaler.mean)
+            and np.array_equal(alias.std, scaler.std)
+            and float(alias.eps) == float(scaler.eps)
+        ):
             raise ValueError(
                 f"checkpoint {path} has inconsistent 'scaler' and 'latent_scaler' records"
             )
     gauge_schedule = None
     gauge_input_scaler = None
     if method == TIME_VARYING_METHOD:
-        for key in ("gauge_schedule", "gauge_input_scaler"):
-            if key not in ckpt:
-                raise ValueError(f"time-varying checkpoint {path} is missing {key!r}")
         if not mcfg.get("use_gauge_time_condition", False):
             raise ValueError(
                 f"time-varying checkpoint {path} was saved with "
                 "model.use_gauge_time_condition=False; refusing to load a model that cannot "
                 "consume the gauge progress input"
             )
-        gauge_schedule = GaugeSchedule.from_dict(ckpt["gauge_schedule"])
+        record = ckpt["gauge_schedule"]
+        if not isinstance(record, dict):
+            raise ValueError(
+                f"time-varying checkpoint {path} stores gauge_schedule as "
+                f"{type(record).__name__}; expected the serialised schedule dict"
+            )
+        gauge_schedule = GaugeSchedule.from_dict(record)
         if gauge_schedule.num_timesteps is None:
-            gauge_schedule.num_timesteps = int(dcfg["num_timesteps"])
+            raise ValueError(
+                f"time-varying checkpoint {path} has a gauge_schedule without num_timesteps; "
+                "refusing to infer the schedule horizon from the diffusion config"
+            )
         if gauge_schedule.num_timesteps != int(dcfg["num_timesteps"]):
             raise ValueError(
                 f"schedule was calibrated for {gauge_schedule.num_timesteps} timesteps but the "
                 f"checkpoint diffusion has {dcfg['num_timesteps']}"
+            )
+        if not gauge_schedule.calibration_dataset_sha256:
+            raise ValueError(
+                f"time-varying checkpoint {path} has no calibration_dataset_sha256; refusing "
+                "to load a schedule whose calibration cannot be traced to its training dataset"
             )
         gauge_input_scaler = CoordScaler.from_dict(ckpt["gauge_input_scaler"])
     return Bundle(
@@ -205,7 +225,7 @@ def predict_split(
 ) -> tuple[np.ndarray, dict]:
     """Predict physical star vertices for every sample of ``split``."""
     set_seed(seed)
-    method = method or trained_method(bundle.method)
+    method = check_decode_method(bundle.method, method)
     z_norm = sample_conditions(bundle, split.edge_feats, split.edge_mask, split.globals,
                                steps=steps, batch_size=batch_size, seed=seed, eta=eta,
                                canvas_size=split.canvas_size)
@@ -226,7 +246,7 @@ def predict_polygon(
     method: str | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Predict the star for one user-specified polygon and (theta, alpha)."""
-    method = method or trained_method(bundle.method)
+    method = check_decode_method(bundle.method, method)
     cond = build_condition_single(poly, theta, alpha, canvas_size=canvas_size)
     ef = torch.from_numpy(cond["edge_feats"])
     em = torch.from_numpy(cond["edge_mask"])
