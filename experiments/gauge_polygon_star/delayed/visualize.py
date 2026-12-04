@@ -233,7 +233,7 @@ def figure_final(rp: Replay, scaler, k: int, path: Path) -> None:
     ax.set_title(f"1) trigger (step {trig}, t={int(b.timesteps[trig])})\n"
                  f"P built from this prediction: C={b.polygons.collision_ratio[k]:.2f}, "
                  f"tau={b.polygons.cut_depth_tau[k]:.3f}, "
-                 f"{int(b.polygons.cut_mask[k].sum())} cut face(s)", fontsize=8)
+                 f"{int(b.polygons.num_cut_edges[k])} cut face(s)", fontsize=8)
 
     # (2) the final raw prediction: still violates P (that is why the decoder exists)
     ax = axes[1]
@@ -367,9 +367,10 @@ def step_records(rp: Replay, scaler, k: int) -> dict:
             "normals": b.polygons.hs.normals[k][mask].tolist(),
             "d": b.polygons.hs.d[k][mask].tolist(),
             "collision_ratio": float(b.polygons.collision_ratio[k]),
-            "max_gauge": float(b.polygons.max_gauge[k]),
+            "collision_target": float(b.polygons.collision_target),
+            "pred_gauge_max": float(b.polygons.pred_gauge_max[k]),
             "cut_depth_tau": float(b.polygons.cut_depth_tau[k]),
-            "num_cut_edges": int(b.polygons.cut_mask[k].sum()),
+            "num_cut_edges": int(b.polygons.num_cut_edges[k]),
             "center_offset_ratio": float(b.polygons.center_offset_ratio[k]),
         },
         "final": {

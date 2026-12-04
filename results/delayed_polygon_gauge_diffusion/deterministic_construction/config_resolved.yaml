@@ -32,20 +32,20 @@ delayed_polygon_condition:
     use_real_obstacles: false
     min_edges: 5
     max_edges: 10
-    min_cut_edges: 1
-    max_cut_edges: 3
+    slack_fraction:
+    - 0.05
+    - 0.2
     collision_target: 0.22
     collision_ratio_min: 0.15
     collision_ratio_max: 0.3
-    clearance_fraction:
-    - 0.05
-    - 0.2
+    min_cut_edges: 1
+    max_cut_edges: 3
+    bisection_iters: 40
+    min_offset_rel: 1.0e-05
     center_offset_fraction: 0.08
     center_margin_fraction: 0.02
     normal_phase_jitter: 0.2
     normal_gap_tol: 1.0e-09
-    bisection_iters: 40
-    min_offset_rel: 1.0e-05
     min_radius_px: 1.0e-06
     spread_ratio_floor: 0.001
     area_rel_floor: 0.0001
@@ -57,13 +57,25 @@ delayed_polygon_condition:
     inner_ratio_range:
     - 0.05
     - 0.9
-  gauge_schedule:
-    initial_relative_displacement: 0.05
-    initial_scale_rule: 19 * max_gauge
+  lambda_schedule:
+    relative_displacement_eps: 0.05
+    lambda_floor: 2.0
+    delta_lambda: 1.0
     interpolation: log_smoothstep
     final_lambda: 1.0
-    progress_source: log_snr
-    apply_to: predicted_clean_vertices
+  calibration:
+    gamma_target: 0.85
+    n_directions: 720
+    delta_rho: 0.02
+    bridge_noise_fraction: 0.1
+    chunk: 500
+    seed: 20261204
+    verify_all: true
+  bridge:
+    n_steps: 20
+    loss_weight: 1.0
+    sigma_b_default: 0.0
+    tau_sampling: uniform
 model:
   data_dim: 20
   cond_dim: 256

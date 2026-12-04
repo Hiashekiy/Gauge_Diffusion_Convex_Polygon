@@ -78,11 +78,15 @@ class MLPDenoiser(nn.Module):
         nn.init.zeros_(self.out.bias)
 
     def forward(self, x: torch.Tensor, t: torch.Tensor, cond_emb: torch.Tensor) -> torch.Tensor:
+        return self.out(self.trunk(x, t, cond_emb))
+
+    def trunk(self, x: torch.Tensor, t: torch.Tensor, cond_emb: torch.Tensor) -> torch.Tensor:
+        """Shared latent features ``out_norm(h)`` (the post hand re-uses them)."""
         emb = self.temb(t) + self.cemb(cond_emb)
         h = self.inp(x)
         for block in self.blocks:
             h = block(h, emb)
-        return self.out(self.out_norm(h))
+        return self.out_norm(h)
 
     def num_parameters(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)

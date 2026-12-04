@@ -137,6 +137,20 @@ class DelayedDenoiser(nn.Module):
         # only affects initialisation; the read-out layer trains immediately.
         nn.init.zeros_(self.fuse[-1].weight)
         nn.init.zeros_(self.fuse[-1].bias)
+        # ---- v3 §9.2：后期桥的速度头与 log λ 嵌入
+        self.log_lambda_enc = nn.Sequential(
+            nn.Linear(1, int(model_cfg["hidden"])),
+            nn.SiLU(),
+            nn.Linear(int(model_cfg["hidden"]), cond_dim),
+        )
+        # 初始时 log λ 不改变条件（zero-init 的最后一层），后期训练再打开
+        nn.init.zeros_(self.log_lambda_enc[-1].weight)
+        nn.init.zeros_(self.log_lambda_enc[-1].bias)
+        self.post_out = nn.Linear(int(model_cfg["hidden"]), int(model_cfg["data_dim"]))
+        nn.init.zeros_(self.post_out.weight)
+        nn.init.zeros_(self.post_out.bias)
+        #: tau ∈ [0,1] → 时间嵌入的有效分辨率（TimestepEmbedding 用对数频率）
+        self.bridge_time_scale = 1000.0
 
     # -------------------------------------------------------------- encoders
     @property
@@ -187,6 +201,29 @@ class DelayedDenoiser(nn.Module):
     def forward(self, x: torch.Tensor, t: torch.Tensor, cond_emb: torch.Tensor) -> torch.Tensor:
         return self.backbone(x, t, cond_emb)
 
+    # -------------------------------------------------------- 后期桥的速度头
+    def post_condition(self, cond_emb: torch.Tensor, log_lambda: torch.Tensor) -> torch.Tensor:
+        """把 ``log lam(tau)`` 加到冻结的 (S_m, G_m) 条件嵌入上（v3 §9.2）。"""
+        ll = torch.as_tensor(log_lambda, dtype=cond_emb.dtype, device=cond_emb.device).reshape(-1, 1)
+        if ll.shape[0] == 1:
+            ll = ll.expand(cond_emb.shape[0], 1)
+        return cond_emb + self.log_lambda_enc(ll)
+
+    def forward_post(
+        self,
+        z: torch.Tensor,
+        tau: torch.Tensor,
+        cond_emb: torch.Tensor,
+        log_lambda: torch.Tensor,
+    ) -> torch.Tensor:
+        """``v_theta(z_tau, tau, log lam(tau), S_m, G_m)``（Gauge 坐标下的速度）。"""
+        cond = self.post_condition(cond_emb, log_lambda)
+        tau_t = torch.as_tensor(tau, dtype=z.dtype, device=z.device).reshape(-1)
+        if tau_t.numel() == 1:
+            tau_t = tau_t.expand(z.shape[0])
+        h = self.backbone.trunk(z, tau_t * self.bridge_time_scale, cond)
+        return self.post_out(h)
+
     def num_parameters(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
@@ -226,8 +263,21 @@ class CompatReport:
         }
 
 
+def _strip_backbone_prefix(state_dict: dict) -> dict:
+    """把整模型 state_dict 的 ``backbone.*`` 键还原为骨干自己的键名。
+
+    训练脚本保存的是 ``DelayedDenoiser.state_dict()``（键带 ``backbone.`` 前缀），
+    而 ``model.backbone.load_state_dict`` 需要无前缀的键。
+    """
+    prefix = "backbone."
+    if not state_dict or not any(k.startswith(prefix) for k in state_dict):
+        return state_dict
+    return {k[len(prefix):]: v for k, v in state_dict.items() if k.startswith(prefix)}
+
+
 def audit_backbone_state(model: DelayedDenoiser, state_dict: dict) -> CompatReport:
     """Check a plain ``MLPDenoiser`` state dict against the backbone (no loading)."""
+    state_dict = _strip_backbone_prefix(state_dict)
     target = model.backbone.state_dict()
     loaded, missing, unexpected, mismatch = [], [], [], []
     for key, tensor in state_dict.items():
@@ -249,7 +299,7 @@ def load_backbone_from_checkpoint(model: DelayedDenoiser, path: str, key: str = 
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     if key not in ckpt:
         raise KeyError(f"checkpoint {path} has no {key!r} entry (keys: {sorted(ckpt)})")
-    state = ckpt[key]
+    state = _strip_backbone_prefix(ckpt[key])
     report = audit_backbone_state(model, state)
     if not report.ok:
         raise ValueError(
@@ -265,4 +315,33 @@ def load_backbone_from_checkpoint(model: DelayedDenoiser, path: str, key: str = 
         "source_val_loss": ckpt.get("val_loss"),
         "n_tensors_loaded": len(report.loaded),
         "report": report.as_dict(),
+    }
+
+def load_model_state(model: "DelayedDenoiser", path: str, key: str = "model") -> dict:
+    """宽松加载整模型权重（用于 v2 -> v3 的 ``--init``）。
+
+    只加载形状一致的张量；``log_lambda_enc`` / ``post_out`` 等 v3 新增参数保持初始化值。
+    """
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    if key not in ckpt:
+        raise KeyError(f"checkpoint {path} has no {key!r} entry (keys: {sorted(ckpt)})")
+    state = ckpt[key]
+    target = model.state_dict()
+    matched, skipped = {}, []
+    for name, tensor in state.items():
+        cand = name
+        if cand not in target and name.startswith("backbone."):
+            cand = name[len("backbone."):]
+        if cand in target and tuple(target[cand].shape) == tuple(tensor.shape):
+            matched[cand] = tensor
+        else:
+            skipped.append(name)
+    model.load_state_dict(matched, strict=False)
+    return {
+        "checkpoint": str(path),
+        "entry": key,
+        "n_loaded": len(matched),
+        "n_skipped": len(skipped),
+        "skipped": skipped[:20],
+        "fresh": [k for k in target if k not in matched][:20],
     }

@@ -1,5 +1,5 @@
 {
-  "old_eval_dir": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\delayed_polygon_gauge_diffusion\\eval_test",
+  "old_eval_dir": "outputs\\delayed_polygon_gauge_diffusion\\eval_test",
   "n_samples": 1000,
   "old_label_counts": {
     "degenerate_star": 89,
@@ -145,7 +145,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.927269537943902,
+      "radius_used": 3.927269537943902,
       "collision_ratio": NaN
     },
     {
@@ -211,7 +211,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.6964457881535104,
+      "radius_used": 1.6964457881535104,
       "collision_ratio": NaN
     },
     {
@@ -277,7 +277,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.7533148145142414,
+      "radius_used": 2.7533148145142414,
       "collision_ratio": NaN
     },
     {
@@ -343,7 +343,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.734331462565128,
+      "radius_used": 2.734331462565128,
       "collision_ratio": NaN
     },
     {
@@ -409,7 +409,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.7193813891364962,
+      "radius_used": 1.7193813891364962,
       "collision_ratio": NaN
     },
     {
@@ -475,7 +475,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.4708140524841458,
+      "radius_used": 3.4708140524841458,
       "collision_ratio": NaN
     },
     {
@@ -541,7 +541,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.602754120131527,
+      "radius_used": 3.602754120131527,
       "collision_ratio": NaN
     },
     {
@@ -607,7 +607,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.912074682736375,
+      "radius_used": 2.912074682736375,
       "collision_ratio": NaN
     },
     {
@@ -673,7 +673,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 5.346879320284744,
+      "radius_used": 5.346879320284744,
       "collision_ratio": NaN
     },
     {
@@ -739,7 +739,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.493171863661617,
+      "radius_used": 3.493171863661617,
       "collision_ratio": NaN
     },
     {
@@ -805,7 +805,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 4.20068124223913,
+      "radius_used": 4.20068124223913,
       "collision_ratio": NaN
     },
     {
@@ -871,7 +871,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.2305397414178243,
+      "radius_used": 2.2305397414178243,
       "collision_ratio": NaN
     },
     {
@@ -937,7 +937,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.2100678861804781,
+      "radius_used": 1.2100678861804781,
       "collision_ratio": NaN
     },
     {
@@ -1003,7 +1003,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.3016888173326935,
+      "radius_used": 2.3016888173326935,
       "collision_ratio": NaN
     },
     {
@@ -1069,7 +1069,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 0.8562385638491128,
+      "radius_used": 0.8562385638491128,
       "collision_ratio": NaN
     },
     {
@@ -1135,7 +1135,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.73981863893292,
+      "radius_used": 2.73981863893292,
       "collision_ratio": NaN
     },
     {
@@ -1201,7 +1201,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.832050125855093,
+      "radius_used": 2.832050125855093,
       "collision_ratio": NaN
     },
     {
@@ -1267,7 +1267,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.401902913892371,
+      "radius_used": 3.401902913892371,
       "collision_ratio": NaN
     },
     {
@@ -1333,7 +1333,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.806976403304804,
+      "radius_used": 2.806976403304804,
       "collision_ratio": NaN
     },
     {
@@ -1399,7 +1399,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.628628261562337,
+      "radius_used": 1.628628261562337,
       "collision_ratio": NaN
     },
     {
@@ -1465,7 +1465,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.8671465243477017,
+      "radius_used": 3.8671465243477017,
       "collision_ratio": NaN
     },
     {
@@ -1531,7 +1531,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.4777376038646013,
+      "radius_used": 2.4777376038646013,
       "collision_ratio": NaN
     },
     {
@@ -1597,7 +1597,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.9126448057793812,
+      "radius_used": 2.9126448057793812,
       "collision_ratio": NaN
     },
     {
@@ -1663,7 +1663,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.7746212689820653,
+      "radius_used": 2.7746212689820653,
       "collision_ratio": NaN
     },
     {
@@ -1729,7 +1729,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.6672401213052126,
+      "radius_used": 2.6672401213052126,
       "collision_ratio": NaN
     },
     {
@@ -1795,7 +1795,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 7.033781478817043,
+      "radius_used": 7.033781478817043,
       "collision_ratio": NaN
     },
     {
@@ -1861,7 +1861,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.4147719184261045,
+      "radius_used": 2.4147719184261045,
       "collision_ratio": NaN
     },
     {
@@ -1927,7 +1927,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.364833209894494,
+      "radius_used": 3.364833209894494,
       "collision_ratio": NaN
     },
     {
@@ -1993,7 +1993,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.954293041403682,
+      "radius_used": 3.954293041403682,
       "collision_ratio": NaN
     },
     {
@@ -2059,7 +2059,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.8396249645217562,
+      "radius_used": 1.8396249645217562,
       "collision_ratio": NaN
     },
     {
@@ -2125,7 +2125,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.457055736097762,
+      "radius_used": 3.457055736097762,
       "collision_ratio": NaN
     },
     {
@@ -2191,7 +2191,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.4162278649973365,
+      "radius_used": 3.4162278649973365,
       "collision_ratio": NaN
     },
     {
@@ -2257,7 +2257,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.7955394856881386,
+      "radius_used": 1.7955394856881386,
       "collision_ratio": NaN
     },
     {
@@ -2323,7 +2323,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.31388109251844,
+      "radius_used": 3.31388109251844,
       "collision_ratio": NaN
     },
     {
@@ -2389,7 +2389,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.3628398565653765,
+      "radius_used": 3.3628398565653765,
       "collision_ratio": NaN
     },
     {
@@ -2455,7 +2455,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 6.675825939775567,
+      "radius_used": 6.675825939775567,
       "collision_ratio": NaN
     },
     {
@@ -2521,7 +2521,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.6654769005703236,
+      "radius_used": 3.6654769005703236,
       "collision_ratio": NaN
     },
     {
@@ -2587,7 +2587,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.8627283288101437,
+      "radius_used": 3.8627283288101437,
       "collision_ratio": NaN
     },
     {
@@ -2653,7 +2653,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 8.159963678852677,
+      "radius_used": 8.159963678852677,
       "collision_ratio": NaN
     },
     {
@@ -2719,7 +2719,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 4.817191811287532,
+      "radius_used": 4.817191811287532,
       "collision_ratio": NaN
     },
     {
@@ -2785,7 +2785,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 5.7336811104431025,
+      "radius_used": 5.7336811104431025,
       "collision_ratio": NaN
     },
     {
@@ -2851,7 +2851,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.6531578634881123,
+      "radius_used": 3.6531578634881123,
       "collision_ratio": NaN
     },
     {
@@ -2917,7 +2917,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 5.783620417234155,
+      "radius_used": 5.783620417234155,
       "collision_ratio": NaN
     },
     {
@@ -2983,7 +2983,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.8962902555381262,
+      "radius_used": 2.8962902555381262,
       "collision_ratio": NaN
     },
     {
@@ -3049,7 +3049,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.9630548206767817,
+      "radius_used": 3.9630548206767817,
       "collision_ratio": NaN
     },
     {
@@ -3115,7 +3115,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 13.162481879131533,
+      "radius_used": 13.162481879131533,
       "collision_ratio": NaN
     },
     {
@@ -3181,7 +3181,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.784314352340659,
+      "radius_used": 2.784314352340659,
       "collision_ratio": NaN
     },
     {
@@ -3247,7 +3247,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.8069066491449264,
+      "radius_used": 1.8069066491449264,
       "collision_ratio": NaN
     },
     {
@@ -3313,7 +3313,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.075536580830713,
+      "radius_used": 3.075536580830713,
       "collision_ratio": NaN
     },
     {
@@ -3379,7 +3379,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.7032750883945755,
+      "radius_used": 1.7032750883945755,
       "collision_ratio": NaN
     },
     {
@@ -3445,7 +3445,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.345208475826857,
+      "radius_used": 2.345208475826857,
       "collision_ratio": NaN
     },
     {
@@ -3511,7 +3511,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.4930983881407944,
+      "radius_used": 1.4930983881407944,
       "collision_ratio": NaN
     },
     {
@@ -3577,7 +3577,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.773216113390009,
+      "radius_used": 2.773216113390009,
       "collision_ratio": NaN
     },
     {
@@ -3643,7 +3643,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.7515433854823095,
+      "radius_used": 2.7515433854823095,
       "collision_ratio": NaN
     },
     {
@@ -3709,7 +3709,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 0.5331699329535563,
+      "radius_used": 0.5331699329535563,
       "collision_ratio": NaN
     },
     {
@@ -3775,7 +3775,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.131342886975115,
+      "radius_used": 3.131342886975115,
       "collision_ratio": NaN
     },
     {
@@ -3841,7 +3841,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.3715265662998295,
+      "radius_used": 3.3715265662998295,
       "collision_ratio": NaN
     },
     {
@@ -3907,7 +3907,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.000793150542055,
+      "radius_used": 3.000793150542055,
       "collision_ratio": NaN
     },
     {
@@ -3973,7 +3973,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.094309012781037,
+      "radius_used": 3.094309012781037,
       "collision_ratio": NaN
     },
     {
@@ -4039,7 +4039,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.07871604424281,
+      "radius_used": 2.07871604424281,
       "collision_ratio": NaN
     },
     {
@@ -4105,7 +4105,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.859494419549033,
+      "radius_used": 2.859494419549033,
       "collision_ratio": NaN
     },
     {
@@ -4171,7 +4171,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.107609600844969,
+      "radius_used": 2.107609600844969,
       "collision_ratio": NaN
     },
     {
@@ -4237,7 +4237,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.5119244615914686,
+      "radius_used": 3.5119244615914686,
       "collision_ratio": NaN
     },
     {
@@ -4303,7 +4303,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.0400100970958186,
+      "radius_used": 2.0400100970958186,
       "collision_ratio": NaN
     },
     {
@@ -4369,7 +4369,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.8687663655655038,
+      "radius_used": 1.8687663655655038,
       "collision_ratio": NaN
     },
     {
@@ -4435,7 +4435,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.7356120105567316,
+      "radius_used": 1.7356120105567316,
       "collision_ratio": NaN
     },
     {
@@ -4501,7 +4501,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 4.037886544153442,
+      "radius_used": 4.037886544153442,
       "collision_ratio": NaN
     },
     {
@@ -4567,7 +4567,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.22777595294194,
+      "radius_used": 3.22777595294194,
       "collision_ratio": NaN
     },
     {
@@ -4633,7 +4633,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 7.381588061415889,
+      "radius_used": 7.381588061415889,
       "collision_ratio": NaN
     },
     {
@@ -4699,7 +4699,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 5.492514004807359,
+      "radius_used": 5.492514004807359,
       "collision_ratio": NaN
     },
     {
@@ -4765,7 +4765,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.7627478979609204,
+      "radius_used": 2.7627478979609204,
       "collision_ratio": NaN
     },
     {
@@ -4831,7 +4831,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 4.410329975958839,
+      "radius_used": 4.410329975958839,
       "collision_ratio": NaN
     },
     {
@@ -4897,7 +4897,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 11.392337821849829,
+      "radius_used": 11.392337821849829,
       "collision_ratio": NaN
     },
     {
@@ -4963,7 +4963,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.5676397215217073,
+      "radius_used": 1.5676397215217073,
       "collision_ratio": NaN
     },
     {
@@ -5029,7 +5029,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.048903755864677,
+      "radius_used": 2.048903755864677,
       "collision_ratio": NaN
     },
     {
@@ -5095,7 +5095,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.7724821245371154,
+      "radius_used": 1.7724821245371154,
       "collision_ratio": NaN
     },
     {
@@ -5161,7 +5161,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.905594821986347,
+      "radius_used": 3.905594821986347,
       "collision_ratio": NaN
     },
     {
@@ -5227,7 +5227,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 5.310266382459936,
+      "radius_used": 5.310266382459936,
       "collision_ratio": NaN
     },
     {
@@ -5293,7 +5293,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 4.1700314703031784,
+      "radius_used": 4.1700314703031784,
       "collision_ratio": NaN
     },
     {
@@ -5359,7 +5359,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 5.284567030099862,
+      "radius_used": 5.284567030099862,
       "collision_ratio": NaN
     },
     {
@@ -5425,7 +5425,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.4295770229423064,
+      "radius_used": 2.4295770229423064,
       "collision_ratio": NaN
     },
     {
@@ -5491,7 +5491,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.8208278887647302,
+      "radius_used": 3.8208278887647302,
       "collision_ratio": NaN
     },
     {
@@ -5557,7 +5557,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.675741455329635,
+      "radius_used": 2.675741455329635,
       "collision_ratio": NaN
     },
     {
@@ -5623,7 +5623,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.0099236709246235,
+      "radius_used": 2.0099236709246235,
       "collision_ratio": NaN
     },
     {
@@ -5689,7 +5689,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.160666342836005,
+      "radius_used": 2.160666342836005,
       "collision_ratio": NaN
     },
     {
@@ -5755,7 +5755,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.033966290998492,
+      "radius_used": 3.033966290998492,
       "collision_ratio": NaN
     },
     {
@@ -5821,7 +5821,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 2.5003174265479378,
+      "radius_used": 2.5003174265479378,
       "collision_ratio": NaN
     },
     {
@@ -5887,7 +5887,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 1.7974129185119163,
+      "radius_used": 1.7974129185119163,
       "collision_ratio": NaN
     },
     {
@@ -5953,7 +5953,7 @@
         0.0
       ],
       "support_h": [],
-      "scale_used": 3.4406160012142863,
+      "radius_used": 3.4406160012142863,
       "collision_ratio": NaN
     }
   ],

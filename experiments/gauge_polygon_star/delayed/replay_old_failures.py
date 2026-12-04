@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from ..utils import EXPERIMENT_ROOT, dump_json
-from .config import GaugeScheduleConfig, PolygonGeneratorConfig
+from .config import PolygonGeneratorConfig
 from .polygon_generator import FAIL_LABELS, generate_polygons
 from .star_features import extract_star_features
 
@@ -55,7 +55,7 @@ def _diagnostics(vertices: np.ndarray, features, pb, idx: int) -> dict:
         "d": hs.d[0][hs.mask[0]].tolist(),
         "center": hs.center[0].tolist(),
         "support_h": support[hs.mask[0]].tolist(),
-        "scale_used": float(pb.scale[idx]) if pb.scale is not None else None,
+        "radius_used": float(pb.radius[idx]),
         "collision_ratio": float(pb.collision_ratio[idx]),
     }
 
@@ -92,14 +92,13 @@ def main(argv=None) -> int:
     }
 
     cfg = PolygonGeneratorConfig()
-    sched = GaugeScheduleConfig()
     for label in groups:
         sel = np.nonzero(old_failure == label)[0]
         if sel.size == 0:
             continue
         v = trigger[sel]
         feats = extract_star_features(v)
-        pb = generate_polygons(v, feats, np.random.default_rng(args.seed), cfg, sched)
+        pb = generate_polygons(v, feats, np.random.default_rng(args.seed), cfg)
         ok = pb.valid
         entry = {
             "n": int(sel.size),
@@ -108,9 +107,9 @@ def main(argv=None) -> int:
             "trigger_star_valid": int(feats.valid.sum()),
             "new_label_counts": pb.failure_histogram(),
             "collision_ratio": _stats(pb.collision_ratio[ok]),
-            "cut_depth_tau": _stats(pb.cut_depth_tau[ok]) if pb.cut_depth_tau is not None else {},
+            "cut_depth_tau": _stats(pb.cut_depth_tau[ok]),
             "num_cut_edges": {str(int(k)): int(v2) for k, v2 in
-                              zip(*np.unique(pb.cut_mask[ok].sum(axis=1), return_counts=True))} if ok.any() else {},
+                              zip(*np.unique(pb.num_cut_edges[ok], return_counts=True))} if ok.any() else {},
             "collision_target_rate": float(np.mean(
                 (pb.collision_ratio[ok] >= cfg.collision_ratio_min)
                 & (pb.collision_ratio[ok] <= cfg.collision_ratio_max))) if ok.any() else 0.0,

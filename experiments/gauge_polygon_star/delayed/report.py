@@ -124,19 +124,19 @@ def build(run_dir: Path, eval_dir: Path, out_path: Path) -> str:
     L.extend(_table([
         {"问题": "训练目标被 Gauge 映射（`F_{P,λ(t)}(X0)`），与采样解码变量不一致",
          "修复": "`train.py`：前期/后期目标都是原始 `Z0`；删除 `_post_targets()` 与目标映射",
-         "验证": "`test_delayed_consistency.py::test_training_source_never_maps_the_target`"},
+         "验证": "`test_delayed_no_projection.py::test_training_target_is_the_raw_star`"},
         {"问题": "采样在 DDIM 内部逐步调用 Gauge 映射并回写 `eps_til`",
          "修复": "`sampling.py`：DDIM 完全在潜空间运行，Decoder 只在最后调用一次（λ=1）",
-         "验证": "`test_decoder_is_applied_exactly_once_with_lambda_one`"},
+         "验证": "`test_decoder_is_called_exactly_once_with_lambda_one`"},
         {"问题": "旧开关 `gauge_feedback` / `feedback_to_ddim`",
          "修复": "整体删除（配置项一并移除，旧配置读入时被忽略）",
-         "验证": "`test_sampler_never_mentions_the_retired_switch`"},
+         "验证": "`test_the_bridge_is_gone_from_training_and_sampling`"},
         {"问题": "随机拒绝式多边形生成（`max_attempts_exceeded` 148/1000）",
          "修复": "分层法向量 + 支撑距离构造 + 单调切入深度二分（见 §3）",
-         "验证": "`test_delayed_polygon_generator.py`（20 项）"},
+         "验证": "`test_delayed_polygon_generator_v3.py`（10 项）"},
         {"问题": "无效样本与有效样本混在一起报告",
          "修复": "触发失败与构造失败分开统计；无效样本输出保持 NaN，不进入 Decoder",
-         "验证": "`test_invalid_polygon_never_reaches_the_decoder`"},
+         "验证": "`test_invalid_samples_never_reach_the_decoder`"},
     ], [("问题", "问题"), ("修复", "修复"), ("验证", "验证")]))
     L.append("")
 
@@ -252,7 +252,7 @@ def build(run_dir: Path, eval_dir: Path, out_path: Path) -> str:
     L.append("边数与切入边分布（评测）：")
     L.append("")
     L.append("- 边数：`" + json.dumps(construction.get("n_faces_histogram", {}), ensure_ascii=False) + "`")
-    L.append("- 切入边数：`" + json.dumps(construction.get("num_cut_edges_histogram", {}),
+    L.append("- 切入边数：`" + json.dumps(construction.get("num_cut_edges", {}),
                                            ensure_ascii=False) + "`")
     L.append("")
 

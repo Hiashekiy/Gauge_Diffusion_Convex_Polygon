@@ -1,42 +1,37 @@
 {
-  "checkpoint": "outputs/delayed_polygon_gauge_diffusion/training/v2_rawtarget/best.pt",
-  "sha256": "7f9de99f57fe80974e15d0d04205facedcdc9d61dfa066699e0cdb09ab6f1985",
-  "epoch": 104,
-  "val_loss_at_save": 0.1984454281628132,
+  "checkpoint": "outputs/delayed_polygon_gauge_diffusion/training/v3c_joint/best.pt",
+  "sha256": "1a94e7748bada1af3f52b2905c7c01fba7a922ff48e305a04f52a6bab6c1e016",
+  "epoch": 226,
+  "val_loss_at_save": 0.10050603747367859,
   "train_log_row_at_save": {
-    "epoch": 104,
-    "loss_pre": 0.04468330540556564,
-    "loss_post": 0.15421788928297273,
-    "lr": 1.485523509670778e-05,
-    "grad_norm": 0.9791350364685059,
-    "n_pre": 5849,
-    "n_post": 13066,
-    "bank_valid_fraction": 0.92255,
-    "refreshed": false,
-    "val_pre": 0.05380946770310402,
-    "val_post": 0.14463596045970917,
-    "val_post_count": 522,
-    "val_total": 0.1984454281628132,
-    "epoch_s": 5.573715699996683,
-    "elapsed_s": 910.4019944000029
+    "epoch": 226,
+    "loss_pre": 0.04418673705758422,
+    "loss_post": 0.15141224212286888,
+    "lr": 5.568764315233839e-06,
+    "grad_norm": 0.9823848605155945,
+    "n_pre": 5935,
+    "n_post": 13267,
+    "bank_valid_fraction": 0.942,
+    "collision_target_rate": 1.0,
+    "refreshed": true,
+    "val_pre": 0.053678035736083984,
+    "val_post": 0.1473340392112732,
+    "val_post_count": 672,
+    "val_total": 0.10050603747367859,
+    "epoch_s": 5.874356999993324,
+    "elapsed_s": 1552.291008699991
   },
   "seed": 0,
   "trigger_timestep": 700,
   "method": "delayed_polygon_gauge",
   "backbone_init": {
-    "checkpoint": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\gauge_polygon_star\\runs\\raw_s0_20261203_185414\\best.pt",
+    "checkpoint": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\delayed_polygon_gauge_diffusion\\training\\v3_pre\\best.pt",
     "entry": "model",
-    "source_method": "raw",
-    "source_epoch": 461,
-    "source_val_loss": 0.005202239006757736,
-    "n_tensors_loaded": 78,
-    "report": {
-      "n_loaded": 78,
-      "missing": [],
-      "unexpected": [],
-      "shape_mismatch": [],
-      "compatible": true
-    },
+    "n_loaded": 110,
+    "n_skipped": 0,
+    "skipped": [],
+    "fresh": [],
+    "backbone_compatible": true,
     "warm_started": true
   },
   "scaler": {
@@ -89,21 +84,21 @@
         "use_real_obstacles": false,
         "min_edges": 5,
         "max_edges": 10,
-        "min_cut_edges": 1,
-        "max_cut_edges": 3,
-        "collision_target": 0.22,
-        "collision_ratio_min": 0.15,
-        "collision_ratio_max": 0.3,
-        "clearance_fraction": [
+        "slack_fraction": [
           0.05,
           0.2
         ],
+        "collision_target": 0.22,
+        "collision_ratio_min": 0.15,
+        "collision_ratio_max": 0.3,
+        "min_cut_edges": 1,
+        "max_cut_edges": 3,
+        "bisection_iters": 40,
+        "min_offset_rel": 1e-05,
         "center_offset_fraction": 0.08,
         "center_margin_fraction": 0.02,
         "normal_phase_jitter": 0.2,
         "normal_gap_tol": 1e-09,
-        "bisection_iters": 40,
-        "min_offset_rel": 1e-05,
         "min_radius_px": 1e-06,
         "spread_ratio_floor": 0.001,
         "area_rel_floor": 0.0001,
@@ -118,13 +113,27 @@
           0.9
         ]
       },
-      "gauge_schedule": {
-        "initial_relative_displacement": 0.05,
-        "initial_scale_rule": "19 * max_gauge",
+      "lambda_schedule": {
+        "relative_displacement_eps": 0.05,
+        "lambda_floor": 2.0,
+        "delta_lambda": 1.0,
         "interpolation": "log_smoothstep",
-        "final_lambda": 1.0,
-        "progress_source": "log_snr",
-        "apply_to": "predicted_clean_vertices"
+        "final_lambda": 1.0
+      },
+      "calibration": {
+        "gamma_target": 0.85,
+        "n_directions": 720,
+        "delta_rho": 0.02,
+        "bridge_noise_fraction": 0.1,
+        "chunk": 500,
+        "seed": 20261204,
+        "verify_all": true
+      },
+      "bridge": {
+        "n_steps": 20,
+        "loss_weight": 1.0,
+        "sigma_b_default": 0.0,
+        "tau_sampling": "uniform"
       }
     },
     "model": {
@@ -164,5 +173,5 @@
     "ground_truth_in_inference_path": false,
     "gauge_map_inside_ddim_loop": false
   },
-  "state_dict_key_count": 104
+  "state_dict_key_count": 110
 }

@@ -1,4 +1,4 @@
-# Delayed polygon-conditioned Gauge diffusion — implementation plan v1.0 section 10.
+# Delayed polygon-conditioned Gauge diffusion — implementation plan **v3** section 16.
 #
 # Everything below is a *new* experiment config; no existing config is touched.
 # Values that the plan forbids hard-coding (trigger timestep, discounting of the
@@ -7,7 +7,6 @@
 #   * schedule       : cosine, s = 0.008, abar_min = 1e-3 (configs/gauge_ddpm.yaml)
 #   * trigger t_m    : 700 / 1000 -> abar = 0.2019, log-SNR = -1.375;
 #                      see outputs/delayed_polygon_gauge_diffusion/trigger_audit.json
-#                      35 of the 50 DDIM steps then carry the fixed conditioning.
 method: delayed_polygon_gauge
 
 diffusion:
@@ -37,32 +36,33 @@ delayed:
     edge_hidden: 128
     out_dim: 128
 
+  # §5: support-distance construction (P_0 contains the star) + 1..3 cut edges
+  # shrunk by one scalar tau, bisected until the exact arc-length collision
+  # ratio C(tau) hits the target.  No rejection sampling.
   polygon_generator:
     source: predicted_clean_star
     use_real_obstacles: false
     min_edges: 5
     max_edges: 10
-    min_cut_edges: 1
-    max_cut_edges: 3
-    # plan §5.2.7: solve C(tau) = 0.22 by bisection, accept C in [0.15, 0.30]
+    # §5.2.4 random slack mu_j ~ U(0.05, 0.20) r on the non-cut edges
+    slack_fraction: [0.05, 0.20]
+    # §5.2.7 C* = 0.22 and the acceptance window
     collision_target: 0.22
     collision_ratio_min: 0.15
     collision_ratio_max: 0.30
-    # §5.2.4 stand-off mu_j ~ U(0.05 r, 0.20 r) on the non-cut faces
-    clearance_fraction: [0.05, 0.20]
-    # §5.2.3 c = c0 + rho r (cos psi, sin psi), rho ~ U(0, 0.08); c0 = mean of p_i
+    min_cut_edges: 1
+    max_cut_edges: 3
+    bisection_iters: 40
+    min_offset_rel: 1.0e-5
+    # §4.3 c = c0 + rho r (cos psi, sin psi), rho ~ U(0, 0.08); c0 = mean of x_i
     center_offset_fraction: 0.08
     center_margin_fraction: 0.02
-    # §5.2.2 layered normals: phi_j = phi_0 + 2 pi j / m + xi, |xi| <= 0.2 pi / m
+    # §4.2 layered normals: phi_j = phi_0 + 2 pi j / m + xi, |xi| <= 0.2 pi / m
     normal_phase_jitter: 0.2
     normal_gap_tol: 1.0e-9
-    bisection_iters: 40
-    # §5.2.7 numerical floor: d_min = max(min_offset_rel * r, 1e-12)
-    min_offset_rel: 1.0e-5
-    # §5.2.1 trigger-geometry floors (invalid trigger star, not a polygon failure)
+    # §5.1 trigger-geometry floors (invalid trigger star, not a construction failure)
     min_radius_px: 1.0e-6
     spread_ratio_floor: 1.0e-3
-    # §5.2.8 scale-normalised area floor: area > area_rel_floor * r^2
     area_rel_floor: 1.0e-4
     max_vertex_radius_fraction: 50.0
     deterministic_seed: true
@@ -74,17 +74,30 @@ delayed:
     min_scale_px: 3.0
     inner_ratio_range: [0.05, 0.90]
 
-  gauge_schedule:
-    # lambda_m = 19 G_m is a *reported diagnostic* only: the DDIM loop stays in latent
-    # space and the Gauge decoder runs once with lambda = 1 (plan §4.4), so the
-    # per-step schedule and the old feedback_to_ddim switch are gone.
-    initial_relative_displacement: 0.05
-    initial_scale_rule: "19 * max_gauge"
-    interpolation: log_smoothstep
-    smoothstep: "3*u^2 - 2*u^3"
+  # §7 offline calibration of rho_cal and the bridge noise scale
+  calibration:
+    gamma_target: 0.85
+    n_directions: 720
+    delta_rho: 0.02
+    bridge_noise_fraction: 0.10
+    chunk: 500
+    seed: 20261204
+    verify_all: true
+
+  # §8 adaptive hand-off multiplier and the time-varying Gauge scale
+  lambda_schedule:
+    relative_displacement_eps: 0.05      # (1 + eps) / eps = 21
+    lambda_floor: 2.0
+    delta_lambda: 1.0
+    interpolation: log_smoothstep        # s(tau) = 3 tau^2 - 2 tau^3
     final_lambda: 1.0
-    progress_source: log_snr
-    apply_to: predicted_clean_vertices
+
+  # §9-§10 conditional stochastic bridge + Heun integration
+  bridge:
+    n_steps: 20
+    loss_weight: 1.0
+    sigma_b_default: 0.0                 # 0 = take the calibrated value
+    tau_sampling: uniform
 
 model:
   data_dim: 20

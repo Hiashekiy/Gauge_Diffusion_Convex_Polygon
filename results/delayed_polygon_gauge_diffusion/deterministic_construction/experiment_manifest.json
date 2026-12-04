@@ -1,24 +1,18 @@
 {
   "experiment": "delayed_polygon_gauge_diffusion",
   "decoder": "single final Gauge decode, lambda = 1, no projection / QP / ALM / clipping",
-  "checkpoint": "outputs/delayed_polygon_gauge_diffusion/training/v2_rawtarget/best.pt",
-  "checkpoint_sha256": "7f9de99f57fe80974e15d0d04205facedcdc9d61dfa066699e0cdb09ab6f1985",
-  "checkpoint_epoch": 104,
-  "checkpoint_val_loss": 0.1984454281628132,
+  "checkpoint": "outputs/delayed_polygon_gauge_diffusion/training/v3c_joint/best.pt",
+  "checkpoint_sha256": "1a94e7748bada1af3f52b2905c7c01fba7a922ff48e305a04f52a6bab6c1e016",
+  "checkpoint_epoch": 226,
+  "checkpoint_val_loss": 0.10050603747367859,
   "backbone_init": {
-    "checkpoint": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\gauge_polygon_star\\runs\\raw_s0_20261203_185414\\best.pt",
+    "checkpoint": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\delayed_polygon_gauge_diffusion\\training\\v3_pre\\best.pt",
     "entry": "model",
-    "source_method": "raw",
-    "source_epoch": 461,
-    "source_val_loss": 0.005202239006757736,
-    "n_tensors_loaded": 78,
-    "report": {
-      "n_loaded": 78,
-      "missing": [],
-      "unexpected": [],
-      "shape_mismatch": [],
-      "compatible": true
-    },
+    "n_loaded": 110,
+    "n_skipped": 0,
+    "skipped": [],
+    "fresh": [],
+    "backbone_compatible": true,
     "warm_started": true
   },
   "dataset": "outputs/gauge_polygon_star/data/dataset_20261203_181659",
@@ -30,10 +24,10 @@
   "trigger_step_index": 15,
   "trigger_timestep_actual": 699,
   "end_to_end": {
-    "valid_trigger_stars": 914,
-    "valid_polygons": 914,
-    "decoded_outputs": 914,
-    "end_to_end_success_rate": 0.914
+    "valid_trigger_stars": 935,
+    "valid_polygons": 935,
+    "decoded_outputs": 935,
+    "end_to_end_success_rate": 0.935
   },
   "config": {
     "method": "delayed_polygon_gauge",
@@ -75,21 +69,21 @@
         "use_real_obstacles": false,
         "min_edges": 5,
         "max_edges": 10,
-        "min_cut_edges": 1,
-        "max_cut_edges": 3,
-        "collision_target": 0.22,
-        "collision_ratio_min": 0.15,
-        "collision_ratio_max": 0.3,
-        "clearance_fraction": [
+        "slack_fraction": [
           0.05,
           0.2
         ],
+        "collision_target": 0.22,
+        "collision_ratio_min": 0.15,
+        "collision_ratio_max": 0.3,
+        "min_cut_edges": 1,
+        "max_cut_edges": 3,
+        "bisection_iters": 40,
+        "min_offset_rel": 1e-05,
         "center_offset_fraction": 0.08,
         "center_margin_fraction": 0.02,
         "normal_phase_jitter": 0.2,
         "normal_gap_tol": 1e-09,
-        "bisection_iters": 40,
-        "min_offset_rel": 1e-05,
         "min_radius_px": 1e-06,
         "spread_ratio_floor": 0.001,
         "area_rel_floor": 0.0001,
@@ -104,13 +98,27 @@
           0.9
         ]
       },
-      "gauge_schedule": {
-        "initial_relative_displacement": 0.05,
-        "initial_scale_rule": "19 * max_gauge",
+      "lambda_schedule": {
+        "relative_displacement_eps": 0.05,
+        "lambda_floor": 2.0,
+        "delta_lambda": 1.0,
         "interpolation": "log_smoothstep",
-        "final_lambda": 1.0,
-        "progress_source": "log_snr",
-        "apply_to": "predicted_clean_vertices"
+        "final_lambda": 1.0
+      },
+      "calibration": {
+        "gamma_target": 0.85,
+        "n_directions": 720,
+        "delta_rho": 0.02,
+        "bridge_noise_fraction": 0.1,
+        "chunk": 500,
+        "seed": 20261204,
+        "verify_all": true
+      },
+      "bridge": {
+        "n_steps": 20,
+        "loss_weight": 1.0,
+        "sigma_b_default": 0.0,
+        "tau_sampling": "uniform"
       }
     },
     "model": {
@@ -274,246 +282,246 @@
       "step": 15,
       "timestep": 699,
       "phase": "trigger",
-      "raw_gauge_median": 1.532472149131951,
-      "raw_violation_median": 2.998106003096829
+      "raw_gauge_median": 3.085630810398653,
+      "raw_violation_median": 14.17754694512904
     },
     {
       "step": 16,
       "timestep": 679,
       "phase": "conditioned",
-      "raw_gauge_median": 3.1569586659858446,
-      "raw_violation_median": 13.213503205887397
+      "raw_gauge_median": 3.026500561152075,
+      "raw_violation_median": 13.516999582426008
     },
     {
       "step": 17,
       "timestep": 659,
       "phase": "conditioned",
-      "raw_gauge_median": 3.267246969927063,
-      "raw_violation_median": 13.90117723468721
+      "raw_gauge_median": 3.1109118858397973,
+      "raw_violation_median": 14.191024494617073
     },
     {
       "step": 18,
       "timestep": 639,
       "phase": "conditioned",
-      "raw_gauge_median": 3.3670543882954718,
-      "raw_violation_median": 14.559181423838137
+      "raw_gauge_median": 3.125567078268031,
+      "raw_violation_median": 14.259686229710482
     },
     {
       "step": 19,
       "timestep": 619,
       "phase": "conditioned",
-      "raw_gauge_median": 3.2999363120936804,
-      "raw_violation_median": 14.18235772508789
+      "raw_gauge_median": 3.137777122664009,
+      "raw_violation_median": 14.317208922819667
     },
     {
       "step": 20,
       "timestep": 599,
       "phase": "conditioned",
-      "raw_gauge_median": 3.394384068201925,
-      "raw_violation_median": 14.768739263174293
+      "raw_gauge_median": 3.1970264491437907,
+      "raw_violation_median": 14.82494210853735
     },
     {
       "step": 21,
       "timestep": 579,
       "phase": "conditioned",
-      "raw_gauge_median": 3.3842001241120876,
-      "raw_violation_median": 14.76824757755034
+      "raw_gauge_median": 3.253262433117939,
+      "raw_violation_median": 15.117034825337075
     },
     {
       "step": 22,
       "timestep": 559,
       "phase": "conditioned",
-      "raw_gauge_median": 3.4558092447136897,
-      "raw_violation_median": 15.149348217734069
+      "raw_gauge_median": 3.2922156116385732,
+      "raw_violation_median": 15.392772501504128
     },
     {
       "step": 23,
       "timestep": 539,
       "phase": "conditioned",
-      "raw_gauge_median": 3.486830202081305,
-      "raw_violation_median": 15.413432322568182
+      "raw_gauge_median": 3.296362997603769,
+      "raw_violation_median": 15.563491640654107
     },
     {
       "step": 24,
       "timestep": 519,
       "phase": "conditioned",
-      "raw_gauge_median": 3.5165556549359254,
-      "raw_violation_median": 15.558205665685634
+      "raw_gauge_median": 3.3334671923957924,
+      "raw_violation_median": 15.81301513518098
     },
     {
       "step": 25,
       "timestep": 500,
       "phase": "conditioned",
-      "raw_gauge_median": 3.5495410988653626,
-      "raw_violation_median": 15.731088003896225
+      "raw_gauge_median": 3.364068260623916,
+      "raw_violation_median": 16.04568998933567
     },
     {
       "step": 26,
       "timestep": 480,
       "phase": "conditioned",
-      "raw_gauge_median": 3.5934762318204037,
-      "raw_violation_median": 16.098536758736543
+      "raw_gauge_median": 3.389730146321714,
+      "raw_violation_median": 16.285023008370544
     },
     {
       "step": 27,
       "timestep": 460,
       "phase": "conditioned",
-      "raw_gauge_median": 3.622861898283762,
-      "raw_violation_median": 16.333362662162305
+      "raw_gauge_median": 3.4027884565738957,
+      "raw_violation_median": 16.405867407140207
     },
     {
       "step": 28,
       "timestep": 440,
       "phase": "conditioned",
-      "raw_gauge_median": 3.652987012956552,
-      "raw_violation_median": 16.4293115695972
+      "raw_gauge_median": 3.4093573826133565,
+      "raw_violation_median": 16.540003615259707
     },
     {
       "step": 29,
       "timestep": 420,
       "phase": "conditioned",
-      "raw_gauge_median": 3.671132495437017,
-      "raw_violation_median": 16.709575211812535
+      "raw_gauge_median": 3.441529492422909,
+      "raw_violation_median": 16.73305234192678
     },
     {
       "step": 30,
       "timestep": 400,
       "phase": "conditioned",
-      "raw_gauge_median": 3.695491018636551,
-      "raw_violation_median": 16.857328650725236
+      "raw_gauge_median": 3.4584668834552876,
+      "raw_violation_median": 16.860392207709367
     },
     {
       "step": 31,
       "timestep": 380,
       "phase": "conditioned",
-      "raw_gauge_median": 3.726561543167048,
-      "raw_violation_median": 16.969609372803415
+      "raw_gauge_median": 3.4758126298859517,
+      "raw_violation_median": 16.96149451926281
     },
     {
       "step": 32,
       "timestep": 360,
       "phase": "conditioned",
-      "raw_gauge_median": 3.718279610215209,
-      "raw_violation_median": 16.960342372155615
+      "raw_gauge_median": 3.4937952736570446,
+      "raw_violation_median": 17.10339968387333
     },
     {
       "step": 33,
       "timestep": 340,
       "phase": "conditioned",
-      "raw_gauge_median": 3.7537370393172234,
-      "raw_violation_median": 17.157083567841635
+      "raw_gauge_median": 3.5313544822662366,
+      "raw_violation_median": 17.28776881218686
     },
     {
       "step": 34,
       "timestep": 320,
       "phase": "conditioned",
-      "raw_gauge_median": 3.7756200452728197,
-      "raw_violation_median": 17.340202004239693
+      "raw_gauge_median": 3.5362610456539496,
+      "raw_violation_median": 17.424298323782487
     },
     {
       "step": 35,
       "timestep": 300,
       "phase": "conditioned",
-      "raw_gauge_median": 3.7654043489690467,
-      "raw_violation_median": 17.244866356100005
+      "raw_gauge_median": 3.5543635253723744,
+      "raw_violation_median": 17.50831005796163
     },
     {
       "step": 36,
       "timestep": 280,
       "phase": "conditioned",
-      "raw_gauge_median": 3.8107521370721478,
-      "raw_violation_median": 17.57955880982778
+      "raw_gauge_median": 3.5735234608120674,
+      "raw_violation_median": 17.701581244854182
     },
     {
       "step": 37,
       "timestep": 260,
       "phase": "conditioned",
-      "raw_gauge_median": 3.8155911747175297,
-      "raw_violation_median": 17.589666711979824
+      "raw_gauge_median": 3.5978984029677044,
+      "raw_violation_median": 17.769511091400492
     },
     {
       "step": 38,
       "timestep": 240,
       "phase": "conditioned",
-      "raw_gauge_median": 3.8332397553195023,
-      "raw_violation_median": 17.694840592143528
+      "raw_gauge_median": 3.6032861437052723,
+      "raw_violation_median": 17.851042699641233
     },
     {
       "step": 39,
       "timestep": 220,
       "phase": "conditioned",
-      "raw_gauge_median": 3.8628315046717714,
-      "raw_violation_median": 17.891392074250916
+      "raw_gauge_median": 3.6330676167979554,
+      "raw_violation_median": 17.96435151449432
     },
     {
       "step": 40,
       "timestep": 200,
       "phase": "conditioned",
-      "raw_gauge_median": 3.876530963232064,
-      "raw_violation_median": 17.951133909957395
+      "raw_gauge_median": 3.6372392910545197,
+      "raw_violation_median": 18.023754879919874
     },
     {
       "step": 41,
       "timestep": 180,
       "phase": "conditioned",
-      "raw_gauge_median": 3.903582067266689,
-      "raw_violation_median": 18.078102187311835
+      "raw_gauge_median": 3.6595328543361645,
+      "raw_violation_median": 18.0804789957642
     },
     {
       "step": 42,
       "timestep": 160,
       "phase": "conditioned",
-      "raw_gauge_median": 3.91291311116765,
-      "raw_violation_median": 18.1243789813865
+      "raw_gauge_median": 3.6752658838978385,
+      "raw_violation_median": 18.24883520960993
     },
     {
       "step": 43,
       "timestep": 140,
       "phase": "conditioned",
-      "raw_gauge_median": 3.926473162872745,
-      "raw_violation_median": 18.21288594472542
+      "raw_gauge_median": 3.6768825870729214,
+      "raw_violation_median": 18.251967086435037
     },
     {
       "step": 44,
       "timestep": 120,
       "phase": "conditioned",
-      "raw_gauge_median": 3.9295846210026664,
-      "raw_violation_median": 18.231043570590387
+      "raw_gauge_median": 3.6827291034893346,
+      "raw_violation_median": 18.308430328981462
     },
     {
       "step": 45,
       "timestep": 100,
       "phase": "conditioned",
-      "raw_gauge_median": 3.9348350591172476,
-      "raw_violation_median": 18.260469060264523
+      "raw_gauge_median": 3.694326045233563,
+      "raw_violation_median": 18.400159277416144
     },
     {
       "step": 46,
       "timestep": 80,
       "phase": "conditioned",
-      "raw_gauge_median": 3.938923154843069,
-      "raw_violation_median": 18.339136952466287
+      "raw_gauge_median": 3.7015466978906044,
+      "raw_violation_median": 18.41293948814286
     },
     {
       "step": 47,
       "timestep": 60,
       "phase": "conditioned",
-      "raw_gauge_median": 3.9406033240301364,
-      "raw_violation_median": 18.33735831302645
+      "raw_gauge_median": 3.7033602880501784,
+      "raw_violation_median": 18.454580653461434
     },
     {
       "step": 48,
       "timestep": 40,
       "phase": "conditioned",
-      "raw_gauge_median": 3.94457805330436,
-      "raw_violation_median": 18.33507935894924
+      "raw_gauge_median": 3.703289801785718,
+      "raw_violation_median": 18.477790301082212
     },
     {
       "step": 49,
       "timestep": 20,
-      "phase": "final",
-      "raw_gauge_median": 3.9458497296367714,
-      "raw_violation_median": 18.320682085125235
+      "phase": "conditioned",
+      "raw_gauge_median": 3.702898838820478,
+      "raw_violation_median": 18.49204618496662
     }
   ],
   "phase_layout": [
@@ -566,6 +574,6 @@
     "conditioned",
     "conditioned",
     "conditioned",
-    "final"
+    "conditioned"
   ]
 }

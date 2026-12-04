@@ -125,7 +125,7 @@ def figure_grid(rp, scaler, picks: list[int], steps: list[int], path: Path,
         axes[row, 0].set_ylabel(
             f"sample {k}\nC={b.polygons.collision_ratio[k]:.2f}, "
             f"τ={b.polygons.cut_depth_tau[k]:.2f}\n"
-            f"{int(b.polygons.cut_mask[k].sum())} cut edge(s), "
+            f"{int(b.polygons.num_cut_edges[k])} cut edge(s), "
             f"{int(b.polygons.n_faces[k])} edges",
             fontsize=6.5,
         )
