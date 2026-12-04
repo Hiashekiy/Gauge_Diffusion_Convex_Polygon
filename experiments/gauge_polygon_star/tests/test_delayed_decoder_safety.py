@@ -123,3 +123,66 @@ def test_decoded_gauge_is_strictly_below_one_even_at_lam_close_to_gauge(hs):
     assert float(gauge(out, hs).max()) < 1.0
     # g 接近边界时解码位移最大，但仍有限
     assert np.all(np.isfinite(out))
+
+
+def _dense_polyline(vertices: np.ndarray, per_edge: int = 40) -> np.ndarray:
+    """把闭合折线按每条边 ``per_edge`` 个点插值出来（含端点，不含重复终点）。"""
+    closed = np.concatenate([vertices, vertices[:, :1]], axis=1)
+    t = np.linspace(0.0, 1.0, per_edge, endpoint=False)
+    a = closed[:, :-1, None, :]
+    b = closed[:, 1:, None, :]
+    return (a + (b - a) * t[None, None, :, None]).reshape(vertices.shape[0], -1, 2)
+
+
+_INPUT_SCALES = {
+    "center": None,
+    "interior": 2.0,
+    "near_boundary": 6.0,
+    "outside": 20.0,
+    "far_away": 200.0,
+}
+
+
+@pytest.mark.parametrize("position", list(_INPUT_SCALES))
+def test_every_input_position_decodes_strictly_inside(hs, position):
+    """方案 §7.1：内部 / 边界附近 / 外部 / 远离 / 等于 c 五种输入。"""
+    c = hs.center
+    scale = _INPUT_SCALES[position]
+    if scale is None:
+        raw = np.broadcast_to(c[:, None, :], (1, 10, 2)).copy()
+    else:
+        raw = c[:, None, :] + np.random.default_rng(7).normal(scale=scale, size=(1, 10, 2))
+    g_raw = gauge(raw, hs)
+    out = forward_map(raw, hs, 1.0)
+    assert np.all(gauge(out, hs) < 1.0)
+    assert np.all(max_violation(out, hs) <= 0.0)
+    assert np.allclose(gauge(out, hs), g_raw / (1.0 + g_raw), atol=1e-9)
+    if scale is None:
+        assert np.allclose(out, raw)
+
+
+@pytest.mark.parametrize(
+    "rotation,center,m_edges",
+    [
+        (0.0, (64.0, 64.0), 5),
+        (0.7, (62.0, 67.0), 6),
+        (2.1, (67.0, 62.0), 10),
+    ],
+)
+def test_decoded_contour_segments_stay_inside(rotation, center, m_edges):
+    """方案 §7.2：不同边数 / 方向 / 参考点下，解码轮廓的每条相邻线段都在 P 内。"""
+    star = _pentagram(rotation=rotation, center=center)
+    feats = extract_star_features(star, ExperimentConfig.load("delayed_polygon_gauge").delayed.star_features)
+    polygons = generate_polygons(
+        star,
+        feats,
+        np.random.default_rng(11),
+        PolygonGeneratorConfig(min_edges=m_edges, max_edges=m_edges),
+    )
+    assert polygons.valid.all()
+    assert int(polygons.hs.normals.shape[1]) == m_edges
+    raw = polygons.hs.center[:, None, :] + np.random.default_rng(5).normal(scale=14.0, size=(1, 10, 2))
+    out = forward_map(raw, polygons.hs, 1.0)
+    assert np.all(max_violation(out, polygons.hs) <= 0.0)
+    assert np.all(gauge(out, polygons.hs) < 1.0)
+    assert np.all(max_violation(_dense_polyline(out), polygons.hs) <= 1e-9)
