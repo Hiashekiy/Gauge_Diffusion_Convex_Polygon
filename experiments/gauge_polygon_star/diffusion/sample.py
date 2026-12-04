@@ -97,7 +97,7 @@ def load_bundle(path: str | Path, device: str = "auto") -> Bundle:
     ckpt = torch.load(Path(path), map_location=dev, weights_only=False)
     cfg = ckpt["config"]
     mcfg = cfg["model"]
-    encoder = build_encoder(mcfg, n_global=mcfg.get("n_global", 8))
+    encoder = build_encoder(mcfg, n_global=int(ckpt.get("n_global", mcfg.get("n_global", 8))))
     model = build_denoiser(mcfg)
     encoder.load_state_dict(ckpt["encoder"])
     model.load_state_dict(ckpt["model"])

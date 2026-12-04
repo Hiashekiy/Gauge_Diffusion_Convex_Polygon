@@ -26,7 +26,7 @@ model:
   n_edge_layers: 2
   n_global_layers: 2
   dropout: 0.0
-  n_global: 8
+  n_global: 10
   pool_mode: per_direction
   n_directions: 10
   direction_hidden: 64

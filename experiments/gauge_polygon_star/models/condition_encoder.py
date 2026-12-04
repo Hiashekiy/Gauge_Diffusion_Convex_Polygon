@@ -38,6 +38,8 @@ GLOBAL_FEATURES = (
     "cos_theta",
     "alpha",
     "area_frac",
+    "star_center_x",
+    "star_center_y",
 )
 N_GLOBAL = len(GLOBAL_FEATURES)
 N_EDGE = 3

@@ -249,6 +249,7 @@ def main(argv=None) -> int:
             "config": cfg,
             "scaler": scaler.to_dict(),
             "seed": args.seed,
+            "n_global": int(encoder.global_mlp[0].in_features),
         }
         if method == TIME_VARYING_METHOD:
             payload["latent_scaler"] = scaler.to_dict()  # alias: "scaler" is not replaced

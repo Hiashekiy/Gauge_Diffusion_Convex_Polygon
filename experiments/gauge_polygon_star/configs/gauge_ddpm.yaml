@@ -22,7 +22,7 @@ model:
   n_edge_layers: 2
   n_global_layers: 2
   dropout: 0.0
-  n_global: 8
+  n_global: 10
   pool_mode: per_direction   # or "global" for the plain spec-4.1 mean/max pooling
   n_directions: 10           # the 10 star directions
   direction_hidden: 64

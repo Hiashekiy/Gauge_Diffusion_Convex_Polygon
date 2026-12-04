@@ -34,7 +34,7 @@ TINY_MODEL = {
     "global_hidden": 16,
     "n_edge_layers": 1,
     "n_global_layers": 1,
-    "n_global": 8,
+    "n_global": 10,
     "pool_mode": "per_direction",
     "n_directions": 10,
     "direction_hidden": 8,
@@ -94,6 +94,7 @@ def build_arrays(polys, seed: int = 3, canvas_size: float = CANVAS_SIZE) -> dict
         "edge_bias": np.zeros(n, np.float32),
         "seed": np.zeros(n, np.int64),
         "min_gauge_complement": np.zeros(n, np.float32),
+        "star_center": np.zeros((n, 2), np.float32),
     }
     for i, poly in enumerate(polys):
         hs, star = star_points(poly, rng)
@@ -109,6 +110,7 @@ def build_arrays(polys, seed: int = 3, canvas_size: float = CANVAS_SIZE) -> dict
         arrays["edge_count"][i] = m
         arrays["star_controls"][i] = (0.0, 1.0)
         arrays["star_vertices"][i] = star.astype(np.float32)
+        arrays["star_center"][i] = star.mean(axis=0)
         arrays["latent_vertices"][i] = poly.to_gauge().inverse(star).astype(np.float32)
         arrays["polygon_area"][i] = float(poly.area())
         arrays["seed"][i] = int(seed + i)

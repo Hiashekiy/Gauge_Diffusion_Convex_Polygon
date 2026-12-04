@@ -12,6 +12,9 @@ from torch.utils.data import Dataset
 from ..geometry.polygon import CANVAS_SIZE
 from ..models.condition_encoder import N_GLOBAL
 
+#: width of the globals written before the star centre became an input
+LEGACY_N_GLOBAL = 8
+
 KEYS_NUMPY = (
     "polygon_vertices",
     "halfspace_normals",
@@ -51,6 +54,9 @@ def build_conditions(arrays: dict[str, np.ndarray], canvas_size: float = CANVAS_
     inradius = np.asarray(arrays["inradius"], dtype=np.float64)
     controls = np.asarray(arrays["star_controls"], dtype=np.float64)
     area = np.asarray(arrays["polygon_area"], dtype=np.float64)
+    # legacy datasets (pre random placement) have no star_center array: the star sat at
+    # the Chebyshev centre, which the 8-dim global layout already carries
+    star_center = arrays.get("star_center")
     theta = controls[:, 0]
     alpha = controls[:, 1]
     glob = np.stack(
@@ -65,8 +71,12 @@ def build_conditions(arrays: dict[str, np.ndarray], canvas_size: float = CANVAS_
             area / (canvas_size**2),
         ],
         axis=1,
-    ).astype(np.float32)
-    assert glob.shape[1] == N_GLOBAL, (glob.shape, N_GLOBAL)
+    )
+    if star_center is not None:
+        star_center = np.asarray(star_center, dtype=np.float64)
+        glob = np.concatenate([glob, star_center / canvas_size], axis=1)
+    glob = glob.astype(np.float32)
+    assert glob.shape[1] in (LEGACY_N_GLOBAL, N_GLOBAL), (glob.shape, N_GLOBAL)
     return edge_feats, mask.astype(bool), glob
 
 
@@ -154,9 +164,15 @@ def build_condition_single(
     alpha: float,
     canvas_size: float = CANVAS_SIZE,
     m_max: int = 32,
+    center=None,
 ) -> dict[str, np.ndarray]:
-    """Condition tensors for one user-drawn polygon (same encoding as the dataset)."""
+    """Condition tensors for one user-drawn polygon (same encoding as the dataset).
+
+    center is the star centre the sampler should place the star at; it defaults to
+    the Chebyshev centre, which is where the pre-2026 dataset always put the star.
+    """
     hs = poly.to_halfspaces()
+    star_center = np.asarray(hs.center if center is None else center, dtype=np.float64).reshape(2)
     hs_sorted = hs.sorted_by_normal_angle()
     m = hs_sorted.m
     edge = np.zeros((1, m_max, 3), dtype=np.float32)
@@ -175,6 +191,8 @@ def build_condition_single(
                 float(np.cos(theta)),
                 float(alpha),
                 float(poly.area()) / canvas_size**2,
+                float(star_center[0]) / canvas_size,
+                float(star_center[1]) / canvas_size,
             ]
         ],
         dtype=np.float32,
