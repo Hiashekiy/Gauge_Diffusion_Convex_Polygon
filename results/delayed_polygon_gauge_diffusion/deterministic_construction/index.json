@@ -1,5 +1,5 @@
 {
-  "git_sha": "24c633b39e8437c896488b14bb43bd09085c5249",
+  "git_sha": "d1fa43b42f53bf45c207b7b4f9448f70b14ad938",
   "note": "delayed polygon-conditioned Gauge diffusion, deterministic support-distance polygon construction, single final Gauge decode",
   "run_dir": "training/v3c_joint",
   "eval_dir": "eval_v3c",
@@ -138,8 +138,8 @@
     {
       "file": "figures/predictions_trajectory_sample02.png",
       "source": "eval_v3c/preview/predictions_trajectory_02.png",
-      "sha256": "695cf1e74069434d28c0b45410e72586139c0e39287e013cae41db1f8ad5688a",
-      "bytes": 101631
+      "sha256": "e9c1e1a0ad2ebc55b0d983c7f8f3889a5cc6d1ce6f20827a41d9331433f872a6",
+      "bytes": 98365
     },
     {
       "file": "figures/switch_sample01.png",

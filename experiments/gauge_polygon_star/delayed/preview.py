@@ -207,7 +207,7 @@ def figure_trajectory(rp, k: int, path: Path) -> None:
     ax.axvline(rp.trig, color=COL_TRIGGER, ls=":", label="trigger")
     ax.set_yscale("log")
     ax.set_xlabel("DDIM step")
-    ax.set_title("raw prediction Gauge stays outside P; only the decode is inside")
+    ax.set_title("raw prediction stays outside P;\nonly the single decode ends inside", fontsize=8.5)
     ax.legend(fontsize=7)
     fig.suptitle(f"sample {k}: prediction trajectory vs the frozen polygon "
                  f"(violation at the end: {b.raw_violation[k, -1]:.1f} px raw, "
