@@ -1,0 +1,173 @@
+{
+  "checkpoint": "outputs/delayed_polygon_gauge_diffusion/training/delayed_s0/best.pt",
+  "sha256": "f62706af780421bd8bf89a5d591702337a8fccb327d0be87d6f19c519b7fe7d3",
+  "epoch": 526,
+  "val_loss_at_save": 0.22331969439983368,
+  "train_log_row_at_save": {
+    "epoch": 526,
+    "loss_pre": 0.04538162862119365,
+    "loss_post": 0.1723120922319023,
+    "lr": 2.556344166458272e-06,
+    "grad_norm": 1.55885648727417,
+    "n_pre": 5886,
+    "n_post": 11239,
+    "bank_valid_fraction": 0.7964,
+    "refreshed": true,
+    "val_pre": 0.053735196590423584,
+    "val_post": 0.1695844978094101,
+    "val_post_count": 394,
+    "val_total": 0.22331969439983368,
+    "epoch_s": 1.5764206999883754,
+    "elapsed_s": 2124.992322200007
+  },
+  "seed": 0,
+  "trigger_timestep": 700,
+  "method": "delayed_polygon_gauge",
+  "backbone_init": {
+    "checkpoint": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\gauge_polygon_star\\runs\\raw_s0_20261203_185414\\best.pt",
+    "entry": "model",
+    "source_method": "raw",
+    "source_epoch": 461,
+    "source_val_loss": 0.005202239006757736,
+    "n_tensors_loaded": 78,
+    "report": {
+      "n_loaded": 78,
+      "missing": [],
+      "unexpected": [],
+      "shape_mismatch": [],
+      "compatible": true
+    },
+    "warm_started": true
+  },
+  "scaler": {
+    "mean": [
+      64.07177303636618,
+      64.12978824881135
+    ],
+    "std": [
+      21.085508536242262,
+      21.081164046693512
+    ]
+  },
+  "config": {
+    "method": "delayed_polygon_gauge",
+    "diffusion": {
+      "num_timesteps": 1000,
+      "schedule": "cosine",
+      "cosine_s": 0.008,
+      "abar_min": 0.001,
+      "ddim_steps": 50,
+      "ddim_eta": 0.0
+    },
+    "delayed_polygon_condition": {
+      "trigger_timestep": 700,
+      "star_condition": {
+        "fields": [
+          "center",
+          "orientation_sin_cos",
+          "scale"
+        ],
+        "null_token": true,
+        "hidden": 128,
+        "out_dim": 128
+      },
+      "polygon_condition": {
+        "null_token": true,
+        "max_edges": 10,
+        "edge_features": [
+          "normal_x",
+          "normal_y",
+          "offset"
+        ],
+        "include_reference_point": true,
+        "freeze_after_trigger": true,
+        "edge_hidden": 128,
+        "out_dim": 128
+      },
+      "polygon_generator": {
+        "source": "predicted_clean_star",
+        "use_real_obstacles": false,
+        "min_edges": 5,
+        "max_edges": 10,
+        "min_cut_edges": 1,
+        "max_cut_edges": 3,
+        "collision_ratio_min": 0.15,
+        "collision_ratio_max": 0.3,
+        "max_attempts": 40,
+        "deterministic_seed": true,
+        "center_offset_fraction": 0.3,
+        "center_margin_fraction": 0.05,
+        "cut_depth_fraction": [
+          0.08,
+          0.45
+        ],
+        "clearance_fraction": [
+          0.15,
+          0.9
+        ],
+        "min_edge_offset_px": 0.25,
+        "min_area_px2": 150.0,
+        "normal_gap_tol": 1e-09,
+        "active_edge_tol_px": 1e-06,
+        "delta_adapt": [
+          0.65,
+          1.6
+        ],
+        "max_vertex_radius_fraction": 20.0
+      },
+      "star_features": {
+        "max_fit_residual": 0.6,
+        "min_scale_px": 3.0,
+        "inner_ratio_range": [
+          0.05,
+          0.9
+        ]
+      },
+      "gauge_schedule": {
+        "initial_relative_displacement": 0.05,
+        "initial_scale_rule": "19 * max_gauge",
+        "interpolation": "log_smoothstep",
+        "final_lambda": 1.0,
+        "progress_source": "log_snr",
+        "apply_to": "predicted_clean_vertices",
+        "feedback_to_ddim": true
+      }
+    },
+    "model": {
+      "data_dim": 20,
+      "cond_dim": 256,
+      "hidden": 512,
+      "n_blocks": 8,
+      "time_dim": 64,
+      "dropout": 0.0
+    },
+    "train": {
+      "batch_size": 256,
+      "epochs": 600,
+      "lr": 3e-05,
+      "lr_floor_fraction": 0.05,
+      "weight_decay": 0.0001,
+      "grad_clip": 1.0,
+      "val_every": 2,
+      "val_samples": 1024,
+      "early_stop_patience": 80,
+      "early_stop_min_delta": 1e-05,
+      "ema_decay": 0.999,
+      "ema_warmup": 200,
+      "condition_refresh_epochs": 5,
+      "seeds": [
+        0
+      ],
+      "init_from_checkpoint": "outputs/gauge_polygon_star/runs/raw_s0_20261203_185414/best.pt"
+    },
+    "canvas_size": 128.0,
+    "config_path": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\experiments\\gauge_polygon_star\\configs\\delayed_polygon_gauge.yaml"
+  },
+  "audit": {
+    "shared_denoiser": "MLPDenoiser (data_dim=20, cond_dim=256, hidden=512, n_blocks=8)",
+    "condition_encoders": "star (5->128->128) + polygon edges (3->128->128, masked pool, reference point)",
+    "null_tokens": "two independent learnable vectors; the fusion head is zero-initialised",
+    "ground_truth_in_inference_path": false
+  },
+  "state_dict_key_count": 104
+}

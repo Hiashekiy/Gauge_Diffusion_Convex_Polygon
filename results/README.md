@@ -3,7 +3,7 @@
 本目录只放**能核对报告每一个数字**的小体积文本/图片。
 数据集（`*.npz`）、checkpoint（`*.pt`）、全部图表与日志都在 `outputs/`（已 git-ignore）。
 
-三轮成果：
+四轮成果：
 
 - `results/`（本目录）—— Gauge-Diffusion 主实验（Phase A–E）
 - `results/repair/` —— **修复轮**（不重新训练）：DDIM 索引修复、潜空间坐标基准修正、
@@ -11,6 +11,9 @@
 - `results/ablation_unconditional/` —— **无条件消融**（网络只接收 `(z_t, t)`）：
   分组数据集（多边形互斥）、Raw/Gauge 无条件扩散 × 3 seeds、held-out 多边形上的
   分布/安全/多样性指标，见 `results/ablation_unconditional/REPORT.md`
+- `results/delayed_polygon_gauge_diffusion/` —— **延迟多边形条件 Gauge 扩散**（实施方案 v1.0）：
+  前期无条件的 Null 前缀 → t_m 用自身预测构造并冻结的凸多边形 → λ 从 19·G_m 收缩到 1 的
+  逐步 Gauge 反馈，见 `results/delayed_polygon_gauge_diffusion/REPORT.md`
 
 生成方式（可重复执行，不会重复生成同名目录）：
 
@@ -19,6 +22,7 @@ $env:PYTHONPATH="."
 python -m experiments.gauge_polygon_star.evaluation.export_results   # -> results/
 python -m experiments.gauge_polygon_star.repair.export               # -> results/repair/
 python -m experiments.gauge_polygon_star.uncond.export               # -> results/ablation_unconditional/
+python -m experiments.gauge_polygon_star.delayed.export              # -> results/delayed_polygon_gauge_diffusion/
 ```
 
 `index.json` 记录每个导出文件的**原始路径 + SHA256 + 字节数**，以及导出时的 git SHA 与 Python 环境，

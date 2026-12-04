@@ -1,0 +1,722 @@
+{
+  "experiment": "delayed_polygon_gauge_diffusion",
+  "checkpoint": "outputs/delayed_polygon_gauge_diffusion/training/delayed_s0/best.pt",
+  "checkpoint_sha256": "f62706af780421bd8bf89a5d591702337a8fccb327d0be87d6f19c519b7fe7d3",
+  "checkpoint_epoch": 526,
+  "checkpoint_val_loss": 0.22331969439983368,
+  "backbone_init": {
+    "checkpoint": "D:\\ProjectDirectory\\Gauge_Diffusion_Convex_Polygon\\outputs\\gauge_polygon_star\\runs\\raw_s0_20261203_185414\\best.pt",
+    "entry": "model",
+    "source_method": "raw",
+    "source_epoch": 461,
+    "source_val_loss": 0.005202239006757736,
+    "n_tensors_loaded": 78,
+    "report": {
+      "n_loaded": 78,
+      "missing": [],
+      "unexpected": [],
+      "shape_mismatch": [],
+      "compatible": true
+    },
+    "warm_started": true
+  },
+  "dataset": "outputs/gauge_polygon_star/data/dataset_20261203_181659",
+  "dataset_split": "test",
+  "n_samples": 1000,
+  "ddim_steps": 50,
+  "seed": 0,
+  "trigger_timestep": 700,
+  "trigger_step_index": 15,
+  "trigger_timestep_actual": 699,
+  "config": {
+    "method": "delayed_polygon_gauge",
+    "diffusion": {
+      "num_timesteps": 1000,
+      "schedule": "cosine",
+      "cosine_s": 0.008,
+      "abar_min": 0.001,
+      "ddim_steps": 50,
+      "ddim_eta": 0.0
+    },
+    "delayed_polygon_condition": {
+      "trigger_timestep": 700,
+      "star_condition": {
+        "fields": [
+          "center",
+          "orientation_sin_cos",
+          "scale"
+        ],
+        "null_token": true,
+        "hidden": 128,
+        "out_dim": 128
+      },
+      "polygon_condition": {
+        "null_token": true,
+        "max_edges": 10,
+        "edge_features": [
+          "normal_x",
+          "normal_y",
+          "offset"
+        ],
+        "include_reference_point": true,
+        "freeze_after_trigger": true,
+        "edge_hidden": 128,
+        "out_dim": 128
+      },
+      "polygon_generator": {
+        "source": "predicted_clean_star",
+        "use_real_obstacles": false,
+        "min_edges": 5,
+        "max_edges": 10,
+        "min_cut_edges": 1,
+        "max_cut_edges": 3,
+        "collision_ratio_min": 0.15,
+        "collision_ratio_max": 0.3,
+        "max_attempts": 40,
+        "deterministic_seed": true,
+        "center_offset_fraction": 0.3,
+        "center_margin_fraction": 0.05,
+        "cut_depth_fraction": [
+          0.08,
+          0.45
+        ],
+        "clearance_fraction": [
+          0.15,
+          0.9
+        ],
+        "min_edge_offset_px": 0.25,
+        "min_area_px2": 150.0,
+        "normal_gap_tol": 1e-09,
+        "active_edge_tol_px": 1e-06,
+        "delta_adapt": [
+          0.65,
+          1.6
+        ],
+        "max_vertex_radius_fraction": 20.0
+      },
+      "star_features": {
+        "max_fit_residual": 0.6,
+        "min_scale_px": 3.0,
+        "inner_ratio_range": [
+          0.05,
+          0.9
+        ]
+      },
+      "gauge_schedule": {
+        "initial_relative_displacement": 0.05,
+        "initial_scale_rule": "19 * max_gauge",
+        "interpolation": "log_smoothstep",
+        "final_lambda": 1.0,
+        "progress_source": "log_snr",
+        "apply_to": "predicted_clean_vertices",
+        "feedback_to_ddim": true
+      }
+    },
+    "model": {
+      "data_dim": 20,
+      "cond_dim": 256,
+      "hidden": 512,
+      "n_blocks": 8,
+      "time_dim": 64,
+      "dropout": 0.0
+    },
+    "train": {
+      "batch_size": 256,
+      "epochs": 600,
+      "lr": 3e-05,
+      "lr_floor_fraction": 0.05,
+      "weight_decay": 0.0001,
+      "grad_clip": 1.0,
+      "val_every": 2,
+      "val_samples": 1024,
+      "early_stop_patience": 80,
+      "early_stop_min_delta": 1e-05,
+      "ema_decay": 0.999,
+      "ema_warmup": 200,
+      "condition_refresh_epochs": 5,
+      "seeds": [
+        0
+      ],
+      "init_from_checkpoint": "outputs/gauge_polygon_star/runs/raw_s0_20261203_185414/best.pt"
+    },
+    "canvas_size": 128.0,
+    "config_path": null
+  },
+  "scaler": {
+    "mean": [
+      64.07177303636618,
+      64.12978824881135
+    ],
+    "std": [
+      21.085508536242262,
+      21.081164046693512
+    ]
+  },
+  "environment": {
+    "python": "3.10.19",
+    "executable": "E:\\CondaEnvData\\envs\\GGMPC\\python.exe",
+    "platform": "win32",
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "torch": "2.9.1+cu126",
+    "matplotlib": "3.10.7",
+    "pandas": "2.3.3",
+    "cuda_available": true,
+    "cuda_device": "NVIDIA GeForce RTX 4070",
+    "torch_cuda": "12.6"
+  },
+  "per_step_summary": [
+    {
+      "step": 0,
+      "timestep": 999,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 1,
+      "timestep": 979,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 2,
+      "timestep": 959,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 3,
+      "timestep": 939,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 4,
+      "timestep": 919,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 5,
+      "timestep": 899,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 6,
+      "timestep": 879,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 7,
+      "timestep": 859,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 8,
+      "timestep": 839,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 9,
+      "timestep": 819,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 10,
+      "timestep": 799,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 11,
+      "timestep": 779,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 12,
+      "timestep": 759,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 13,
+      "timestep": 739,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 14,
+      "timestep": 719,
+      "phase": "null",
+      "lambda_median": 1.0,
+      "gauge_before_median": NaN,
+      "gauge_after_median": NaN,
+      "violation_after_median": NaN,
+      "rel_displacement_median": NaN
+    },
+    {
+      "step": 15,
+      "timestep": 699,
+      "phase": "trigger",
+      "lambda_median": 32.235117154082126,
+      "gauge_before_median": 1.6965851133727439,
+      "gauge_after_median": 1.6117558577041073,
+      "violation_after_median": 3.246924281866844,
+      "rel_displacement_median": 0.04999999999999995
+    },
+    {
+      "step": 16,
+      "timestep": 679,
+      "phase": "conditioned",
+      "lambda_median": 32.170953580661816,
+      "gauge_before_median": 2.5081358564018834,
+      "gauge_after_median": 2.3204091382881518,
+      "violation_after_median": 8.673881248945081,
+      "rel_displacement_median": 0.07329677309643406
+    },
+    {
+      "step": 17,
+      "timestep": 659,
+      "phase": "conditioned",
+      "lambda_median": 32.002741193763285,
+      "gauge_before_median": 2.5992721281969846,
+      "gauge_after_median": 2.4038002931510225,
+      "violation_after_median": 9.160775517210162,
+      "rel_displacement_median": 0.07599882465026309
+    },
+    {
+      "step": 18,
+      "timestep": 639,
+      "phase": "conditioned",
+      "lambda_median": 31.745183531800627,
+      "gauge_before_median": 2.646264721947949,
+      "gauge_after_median": 2.4336471537792583,
+      "violation_after_median": 9.351562671089184,
+      "rel_displacement_median": 0.07765486319959836
+    },
+    {
+      "step": 19,
+      "timestep": 619,
+      "phase": "conditioned",
+      "lambda_median": 31.410365771280254,
+      "gauge_before_median": 2.6516286223774967,
+      "gauge_after_median": 2.439271718301791,
+      "violation_after_median": 9.41827362135708,
+      "rel_displacement_median": 0.07871805159367011
+    },
+    {
+      "step": 20,
+      "timestep": 599,
+      "phase": "conditioned",
+      "lambda_median": 31.00813276389766,
+      "gauge_before_median": 2.716015224309317,
+      "gauge_after_median": 2.481353041249658,
+      "violation_after_median": 9.674666591406677,
+      "rel_displacement_median": 0.08120466830733418
+    },
+    {
+      "step": 21,
+      "timestep": 579,
+      "phase": "conditioned",
+      "lambda_median": 30.54651170635713,
+      "gauge_before_median": 2.7352747225924845,
+      "gauge_after_median": 2.4973538286192234,
+      "violation_after_median": 9.804499811167025,
+      "rel_displacement_median": 0.08317811503164917
+    },
+    {
+      "step": 22,
+      "timestep": 559,
+      "phase": "conditioned",
+      "lambda_median": 30.032039987184394,
+      "gauge_before_median": 2.772135275362845,
+      "gauge_after_median": 2.525633211964035,
+      "violation_after_median": 9.990722862682386,
+      "rel_displacement_median": 0.08565963516421587
+    },
+    {
+      "step": 23,
+      "timestep": 539,
+      "phase": "conditioned",
+      "lambda_median": 29.470030696940437,
+      "gauge_before_median": 2.8055695309416993,
+      "gauge_after_median": 2.55306387259402,
+      "violation_after_median": 10.0959267508447,
+      "rel_displacement_median": 0.08790041045449508
+    },
+    {
+      "step": 24,
+      "timestep": 519,
+      "phase": "conditioned",
+      "lambda_median": 28.864780391037364,
+      "gauge_before_median": 2.838822197248811,
+      "gauge_after_median": 2.5745505905742005,
+      "violation_after_median": 10.266707730362771,
+      "rel_displacement_median": 0.09085381489040906
+    },
+    {
+      "step": 25,
+      "timestep": 500,
+      "phase": "conditioned",
+      "lambda_median": 28.252882949572854,
+      "gauge_before_median": 2.852371387435458,
+      "gauge_after_median": 2.579325804397919,
+      "violation_after_median": 10.295076670425033,
+      "rel_displacement_median": 0.0926601127180041
+    },
+    {
+      "step": 26,
+      "timestep": 480,
+      "phase": "conditioned",
+      "lambda_median": 27.572562300899214,
+      "gauge_before_median": 2.891310042923124,
+      "gauge_after_median": 2.606986699711548,
+      "violation_after_median": 10.458415690282127,
+      "rel_displacement_median": 0.09584448876030253
+    },
+    {
+      "step": 27,
+      "timestep": 460,
+      "phase": "conditioned",
+      "lambda_median": 26.85719518141272,
+      "gauge_before_median": 2.884904608908878,
+      "gauge_after_median": 2.5933793791858277,
+      "violation_after_median": 10.432400275250082,
+      "rel_displacement_median": 0.09839354427976423
+    },
+    {
+      "step": 28,
+      "timestep": 440,
+      "phase": "conditioned",
+      "lambda_median": 26.10840135345823,
+      "gauge_before_median": 2.919059898469329,
+      "gauge_after_median": 2.6114046513010454,
+      "violation_after_median": 10.52794754387331,
+      "rel_displacement_median": 0.10169253825937474
+    },
+    {
+      "step": 29,
+      "timestep": 420,
+      "phase": "conditioned",
+      "lambda_median": 25.327336948230073,
+      "gauge_before_median": 2.927664154006717,
+      "gauge_after_median": 2.6095310596896364,
+      "violation_after_median": 10.527138522163945,
+      "rel_displacement_median": 0.1049671993594017
+    },
+    {
+      "step": 30,
+      "timestep": 400,
+      "phase": "conditioned",
+      "lambda_median": 24.5147732739406,
+      "gauge_before_median": 2.9377357768171386,
+      "gauge_after_median": 2.6152229795870663,
+      "violation_after_median": 10.477115467685051,
+      "rel_displacement_median": 0.10846753728610546
+    },
+    {
+      "step": 31,
+      "timestep": 380,
+      "phase": "conditioned",
+      "lambda_median": 23.6711190474098,
+      "gauge_before_median": 2.958434595847141,
+      "gauge_after_median": 2.6242796698492312,
+      "violation_after_median": 10.51452764132189,
+      "rel_displacement_median": 0.11270843523183087
+    },
+    {
+      "step": 32,
+      "timestep": 360,
+      "phase": "conditioned",
+      "lambda_median": 22.796463771603786,
+      "gauge_before_median": 2.9619783347056394,
+      "gauge_after_median": 2.6188955554837094,
+      "violation_after_median": 10.45639692258656,
+      "rel_displacement_median": 0.11649623501520437
+    },
+    {
+      "step": 33,
+      "timestep": 340,
+      "phase": "conditioned",
+      "lambda_median": 21.890630404812924,
+      "gauge_before_median": 2.9561028609892643,
+      "gauge_after_median": 2.5964983964165462,
+      "violation_after_median": 10.326715548674303,
+      "rel_displacement_median": 0.12065109548299303
+    },
+    {
+      "step": 34,
+      "timestep": 320,
+      "phase": "conditioned",
+      "lambda_median": 20.953165825704748,
+      "gauge_before_median": 2.9562831503398854,
+      "gauge_after_median": 2.5918190745880554,
+      "violation_after_median": 10.26831673201741,
+      "rel_displacement_median": 0.12577238178934025
+    },
+    {
+      "step": 35,
+      "timestep": 300,
+      "phase": "conditioned",
+      "lambda_median": 19.98338670878382,
+      "gauge_before_median": 2.9613782152139225,
+      "gauge_after_median": 2.576007352495102,
+      "violation_after_median": 10.143694902547484,
+      "rel_displacement_median": 0.13105983282998002
+    },
+    {
+      "step": 36,
+      "timestep": 280,
+      "phase": "conditioned",
+      "lambda_median": 18.980402388612173,
+      "gauge_before_median": 2.9639688965361763,
+      "gauge_after_median": 2.5615676545132517,
+      "violation_after_median": 9.984907873386366,
+      "rel_displacement_median": 0.13687721327544275
+    },
+    {
+      "step": 37,
+      "timestep": 260,
+      "phase": "conditioned",
+      "lambda_median": 17.943132808791702,
+      "gauge_before_median": 2.955109173322396,
+      "gauge_after_median": 2.5303516563642954,
+      "violation_after_median": 9.78729316180493,
+      "rel_displacement_median": 0.14365478804256554
+    },
+    {
+      "step": 38,
+      "timestep": 240,
+      "phase": "conditioned",
+      "lambda_median": 16.870329258581773,
+      "gauge_before_median": 2.9314216758119427,
+      "gauge_after_median": 2.493798181196944,
+      "violation_after_median": 9.60763322827846,
+      "rel_displacement_median": 0.15080622449856435
+    },
+    {
+      "step": 39,
+      "timestep": 220,
+      "phase": "conditioned",
+      "lambda_median": 15.760601238201422,
+      "gauge_before_median": 2.9149059531811146,
+      "gauge_after_median": 2.4591499083125474,
+      "violation_after_median": 9.363577763873963,
+      "rel_displacement_median": 0.15932497155796296
+    },
+    {
+      "step": 40,
+      "timestep": 200,
+      "phase": "conditioned",
+      "lambda_median": 14.61246170509913,
+      "gauge_before_median": 2.8960366478109902,
+      "gauge_after_median": 2.4166943324492887,
+      "violation_after_median": 9.034985359309093,
+      "rel_displacement_median": 0.16869713958168675
+    },
+    {
+      "step": 41,
+      "timestep": 180,
+      "phase": "conditioned",
+      "lambda_median": 13.424425644685863,
+      "gauge_before_median": 2.865730197033355,
+      "gauge_after_median": 2.3617891365221584,
+      "violation_after_median": 8.640465776869636,
+      "rel_displacement_median": 0.1794011339895456
+    },
+    {
+      "step": 42,
+      "timestep": 160,
+      "phase": "conditioned",
+      "lambda_median": 12.195046457572156,
+      "gauge_before_median": 2.8359365107703876,
+      "gauge_after_median": 2.29652845335734,
+      "violation_after_median": 8.177613837578662,
+      "rel_displacement_median": 0.19204859866978863
+    },
+    {
+      "step": 43,
+      "timestep": 140,
+      "phase": "conditioned",
+      "lambda_median": 10.923098220499677,
+      "gauge_before_median": 2.7845263388878534,
+      "gauge_after_median": 2.2179410792230163,
+      "violation_after_median": 7.633901519441125,
+      "rel_displacement_median": 0.20659079612830705
+    },
+    {
+      "step": 44,
+      "timestep": 120,
+      "phase": "conditioned",
+      "lambda_median": 9.607804735211143,
+      "gauge_before_median": 2.725957512579178,
+      "gauge_after_median": 2.1316145735623864,
+      "violation_after_median": 7.018490768362913,
+      "rel_displacement_median": 0.22463266585098052
+    },
+    {
+      "step": 45,
+      "timestep": 100,
+      "phase": "conditioned",
+      "lambda_median": 8.249212300342299,
+      "gauge_before_median": 2.653231470802605,
+      "gauge_after_median": 2.010439388615636,
+      "violation_after_median": 6.220019953331265,
+      "rel_displacement_median": 0.2458530037291484
+    },
+    {
+      "step": 46,
+      "timestep": 80,
+      "phase": "conditioned",
+      "lambda_median": 6.848819011268837,
+      "gauge_before_median": 2.547433153206917,
+      "gauge_after_median": 1.8629847668834183,
+      "violation_after_median": 5.230569379860869,
+      "rel_displacement_median": 0.27438813523127925
+    },
+    {
+      "step": 47,
+      "timestep": 60,
+      "phase": "conditioned",
+      "lambda_median": 5.4106853422895025,
+      "gauge_before_median": 2.406135361430683,
+      "gauge_after_median": 1.6675159536335493,
+      "violation_after_median": 3.955229555985273,
+      "rel_displacement_median": 0.310366541640296
+    },
+    {
+      "step": 48,
+      "timestep": 40,
+      "phase": "conditioned",
+      "lambda_median": 3.943163937945673,
+      "gauge_before_median": 2.201108688992586,
+      "gauge_after_median": 1.4074924055946432,
+      "violation_after_median": 2.363900912410637,
+      "rel_displacement_median": 0.3599383220769468
+    },
+    {
+      "step": 49,
+      "timestep": 20,
+      "phase": "final",
+      "lambda_median": 1.0,
+      "gauge_before_median": 1.8566110390399575,
+      "gauge_after_median": 0.649934840153779,
+      "violation_after_median": 0.0,
+      "rel_displacement_median": 0.6499348401537802
+    }
+  ],
+  "phase_layout": [
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "null",
+    "trigger",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "conditioned",
+    "final"
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "dataset_dir": "outputs\\gauge_polygon_star\\data\\dataset_20261203_181659",
+  "train_npz_sha256": "c0d31afd1cb4053a351b53befc8ec8834f91f20bbed56ed713b06c41066d5c39",
+  "split_sizes": {
+    "train": 20000,
+    "val": 2000,
+    "test": 2000,
+    "ood": 2000
+  },
+  "star_vertices": {
+    "shape": [
+      20000,
+      10,
+      2
+    ],
+    "n_vertices": 10
+  },
+  "diffusion_variable_dim": 20,
+  "vertex_order": "contour order, k = 0..9, even k = outer tip, odd k = inner notch (RHO)",
+  "feature_recovery": {
+    "center_max_abs_error_px": 2.842170943040401e-14,
+    "theta_max_abs_error_rad": 1.7763568394002505e-15,
+    "scale_max_abs_error_px": 1.4210854715202004e-14,
+    "fit_residual_max": 4.277624356693172e-15,
+    "inner_ratio_mean": 0.3819660112501051,
+    "valid_fraction": 1.0
+  },
+  "gauge_reference_point": "Chebyshev centre of the polygon (geometry/halfspace.py)",
+  "canvas_size": 128.0
+}

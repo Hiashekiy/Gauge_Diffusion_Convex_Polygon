@@ -1,0 +1,181 @@
+{
+  "git_sha": "afefab945d5d4ea14f4a2118c8a83b3e662b5ce3",
+  "note": "delayed polygon-conditioned Gauge diffusion (implementation plan v1.0)",
+  "environment": {
+    "python": "3.10.19",
+    "executable": "E:\\CondaEnvData\\envs\\GGMPC\\python.exe",
+    "platform": "win32",
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "torch": "2.9.1+cu126",
+    "matplotlib": "3.10.7",
+    "pandas": "2.3.3",
+    "cuda_available": true,
+    "cuda_device": "NVIDIA GeForce RTX 4070",
+    "torch_cuda": "12.6"
+  },
+  "files": [
+    {
+      "file": "REPORT.md",
+      "source": "REPORT.md",
+      "sha256": "2e3db52e8159e459c43ae420541471aa3f0dd144f31346884cd3bde171b6ace3",
+      "bytes": 17110
+    },
+    {
+      "file": "AUDIT.md",
+      "source": "AUDIT.md",
+      "sha256": "22c10784803f86264059302f10719dc29f3737474553724244017e71b72357e8",
+      "bytes": 1759
+    },
+    {
+      "file": "dataset_audit.json",
+      "source": "dataset_audit.json",
+      "sha256": "20d3caded61651423f2a3a26061a69bd7c988f3b831362a58ca857ba02913707",
+      "bytes": 938
+    },
+    {
+      "file": "schedule_audit.json",
+      "source": "schedule_audit.json",
+      "sha256": "8245c092df84ba3617ceb17ede78007f1d1069572ed15c8f45ccd0b3eafcc068",
+      "bytes": 3470
+    },
+    {
+      "file": "checkpoint_audit.json",
+      "source": "checkpoint_audit.json",
+      "sha256": "72f4002a48dbe16839822802ec4a4ac4926759e3779f0b97faade5af811cbb40",
+      "bytes": 1924
+    },
+    {
+      "file": "trigger_audit.json",
+      "source": "trigger_audit.json",
+      "sha256": "2102c37093320b79d4178e638744acc6e22da8e6a240cde9ec28c07aa2ea7c0e",
+      "bytes": 9339
+    },
+    {
+      "file": "experiment_manifest.json",
+      "source": "experiment_manifest.json",
+      "sha256": "d394372bdd9eafcb9aa455662d8cd04e60f8c0a9d5a389f3776d660142a40643",
+      "bytes": 21101
+    },
+    {
+      "file": "checkpoint_info.json",
+      "source": "checkpoint_info.json",
+      "sha256": "9ebebc68814b131587b7c008c505fe52bf3803f45116a1e112d4eb7a4cddb2ba",
+      "bytes": 4999
+    },
+    {
+      "file": "config_resolved.yaml",
+      "source": "config_resolved.yaml",
+      "sha256": "358a1cc858dbe52b46d439c9eef1df5dde118e1444ff22e276d3dc3c0b8b1b61",
+      "bytes": 2143
+    },
+    {
+      "file": "training/summary.json",
+      "source": "training/delayed_s0/summary.json",
+      "sha256": "e4194ed1d126b6580b24a18bbb18ca2ac26ac485c331d8ccc6a313955e90fb92",
+      "bytes": 5086
+    },
+    {
+      "file": "training/loss_pre_post.json",
+      "source": "training/delayed_s0/loss_pre_post.json",
+      "sha256": "adb4a4ec76054d0f9da30a61a2a630da21a6c6ce2e989c7989250603c6818167",
+      "bytes": 74096
+    },
+    {
+      "file": "training/switch_mismatch.json",
+      "source": "training/delayed_s0/switch_mismatch.json",
+      "sha256": "feeb1d989d42ea47b762386b63b71b69df2d36e796b0215bad3002fb2f206329",
+      "bytes": 32542
+    },
+    {
+      "file": "training/polygon_generation_report.json",
+      "source": "training/delayed_s0/polygon_generation_report.json",
+      "sha256": "8011c4c8517f22a589bf3030e085b71942854d483805b9b0c9c0e4d68dcfd567",
+      "bytes": 2526
+    },
+    {
+      "file": "polygon_generation/polygon_generation_report.json",
+      "source": "eval_test/polygon_generation/polygon_generation_report.json",
+      "sha256": "98b6e752187487fecddf73c29eca775b9bdf62097d72fa2e10470b499fb2f971",
+      "bytes": 3185
+    },
+    {
+      "file": "evaluation/polygon_containment.json",
+      "source": "eval_test/evaluation/polygon_containment.json",
+      "sha256": "b6512f9456d88067831ca03c6cc3a7d202d12ae8543e22ac608309acad79ad40",
+      "bytes": 17406
+    },
+    {
+      "file": "evaluation/shape_metrics.json",
+      "source": "eval_test/evaluation/shape_metrics.json",
+      "sha256": "999b9aaf6a6ec8b9cb4a5a361b1666f71b38eae701b44f3878af573d3c6ac3ae",
+      "bytes": 5257
+    },
+    {
+      "file": "evaluation/step_trace_sample01.json",
+      "source": "eval_test/visualization/steps_01.json",
+      "sha256": "650d803eccf268aea9c804c192df946113e540fa0d6d3c0f0109a34f2eeb9357",
+      "bytes": 140728
+    },
+    {
+      "file": "figures/lambda_contraction.png",
+      "source": "eval_test/evaluation/plots/lambda_contraction.png",
+      "sha256": "6a8fa75dd74ffabb26bf8d1f99e04325872af1e54fa2fffb95431f449a0e82ad",
+      "bytes": 69522
+    },
+    {
+      "file": "figures/gauge_contraction.png",
+      "source": "eval_test/evaluation/plots/gauge_contraction.png",
+      "sha256": "12575c2e0e5f2d94b8eb015576431d57c2bfaa6473082b2b2d7e996c75345dda",
+      "bytes": 54957
+    },
+    {
+      "file": "figures/examples.png",
+      "source": "eval_test/evaluation/plots/examples.png",
+      "sha256": "0ae820843aff56cf5073cea4f08ac618821bc9f754d5ca1c630299f4c2c1a707",
+      "bytes": 144890
+    },
+    {
+      "file": "figures/collision_ratio_hist.png",
+      "source": "eval_test/evaluation/plots/collision_ratio_hist.png",
+      "sha256": "60d8dc8caa825399dde098cdfb518f12a1af572bfb1f13f256873b8946c1f017",
+      "bytes": 26680
+    },
+    {
+      "file": "figures/final_violation_hist.png",
+      "source": "eval_test/evaluation/plots/final_violation_hist.png",
+      "sha256": "a9953e4d2afcc369ca32ca4f4da505a19aeb341788b24d96ca95c79792998389",
+      "bytes": 27561
+    },
+    {
+      "file": "figures/shape_distributions.png",
+      "source": "eval_test/evaluation/plots/shape_distributions.png",
+      "sha256": "e5cd170a9bb5c9e838df3ddfeebe5a39842f8d6c33e95eaeb2dd6c6611d3e0ed",
+      "bytes": 45194
+    },
+    {
+      "file": "figures/switch_sample01.png",
+      "source": "eval_test/visualization/switch_01.png",
+      "sha256": "96ec724453c07dbb063ea27e98bf808ae2e6bc5a11e5764f4356b0675f135569",
+      "bytes": 171891
+    },
+    {
+      "file": "figures/strip_sample01.png",
+      "source": "eval_test/visualization/strip_01.png",
+      "sha256": "ab46c6480124cdcfa9dcd75b3d64390eb5b7c86aa87c91e9e4afabbc34a8cd99",
+      "bytes": 230883
+    },
+    {
+      "file": "figures/trace_sample01.png",
+      "source": "eval_test/visualization/trace_01.png",
+      "sha256": "118b9c8d9d176ef59162e1a9fdf703b28c6dc402c4301ec8835d3667d8540d26",
+      "bytes": 106309
+    },
+    {
+      "file": "figures/final_step_sample01.png",
+      "source": "eval_test/visualization/final_01.png",
+      "sha256": "ff03040df57574f8a2b020e7aed5c3883202d8a21f57b48044790d769bde4f72",
+      "bytes": 126331
+    }
+  ]
+}
