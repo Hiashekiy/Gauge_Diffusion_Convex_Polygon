@@ -1,11 +1,13 @@
-"""Delayed polygon-conditioned Gauge diffusion (implementation plan v1.0).
+"""Delayed polygon-conditioned Gauge diffusion (deterministic-construction revision).
 
-One diffusion model, one trigger time ``t_m``, one randomly constructed convex
-polygon frozen at ``t_m``, and one Gauge multiplier ``lambda`` that contracts
-from ``19 * G_m`` down to exactly 1.
+One diffusion model, one trigger time ``t_m``, one convex polygon deterministically
+constructed from the predicted pentagram and frozen at ``t_m``.  DDIM runs entirely
+in latent space; the Gauge decoder is applied exactly once at the end:
 
-    Null -> X0_hat_m -> (S_m, P_m) -> lambda_m = 19 G_m -> lambda(t) down to 1
-         -> X_final in P_m
+    Null -> Z0_hat_m -> (S_m, P_m) -> DDIM in latent space -> X_out = D_{P_m}(Z0_hat)
+
+``lambda_m = 19 G_m`` survives only as a reported diagnostic of the cut depth
+(:mod:`gauge_schedule`); it never enters the reverse process.
 
 Nothing in this package modifies the existing experiment: the original Gauge
 theory (:mod:`..geometry.gauge`), DDIM sampler (:mod:`..diffusion.ddim`) and

@@ -102,13 +102,3 @@ def lambda_schedule(
     if force_final and out.size:
         out[-1] = 1.0
     return out
-
-
-def switch_mismatch(x0: np.ndarray, mapped: np.ndarray, center: np.ndarray, eps_num: float = 1e-12) -> float:
-    """``Delta_switch = ||F(X0) - X0|| / (||X0 - c|| + eps)`` (plan section 8.3)."""
-    x0 = np.asarray(x0, dtype=np.float64)
-    mapped = np.asarray(mapped, dtype=np.float64)
-    center = np.asarray(center, dtype=np.float64)
-    num = np.linalg.norm(mapped - x0)
-    den = np.linalg.norm(x0 - center) + eps_num
-    return float(num / den)

@@ -3,15 +3,16 @@
 For a few samples this re-runs the sampler with a recording wrapper around the
 denoiser, so every DDIM step contributes:
 
-    X_t (noisy state)  ->  eps_theta  ->  X0_hat (raw clean prediction)
-                       ->  F_{P,lambda}(X0_hat) (Gauge-mapped prediction)
+    Z_t (noisy state)  ->  eps_theta  ->  Z0_hat (raw clean prediction, may leave P)
 
-and writes
+Nothing is mapped inside the loop (plan §4.4).  The single Gauge decode of the last
+prediction is drawn separately, and writes
 
-    strip_<k>.png          raw prediction vs noisy state / mapped prediction
+    strip_<k>.png          raw prediction vs noisy state, zoomed on the polygon
     switch_<k>.png         the 5 steps around the trigger, enlarged
-    trace_<k>.png          lambda / gauge / violation curves with the trigger marked
-    replay_<k>.gif         animation over all steps
+    trace_<k>.png          raw Gauge / violation curves with the trigger marked
+    replay_<k>.gif         animation over all steps (last frame adds the decode)
+    final_<k>.png          trigger prediction -> raw final prediction -> decoded output
     steps_<k>.json         the per-step numbers the figures show
 
 Nothing is trained here and no Ground Truth enters the sampling path.
@@ -35,14 +36,14 @@ from matplotlib.animation import FuncAnimation, PillowWriter
 from ..diffusion.gaussian_diffusion import GaussianDiffusion
 from ..utils import EXPERIMENT_ROOT, dump_json
 from .evaluate import load_delayed_checkpoint
-from .halfspace_ops import gauge_map_lambda
+from .halfspace_ops import halfspace_gauge, halfspace_violation
 from .sampling import PHASE_LABELS, sample_delayed_batch
 
 OUTPUT_ROOT = EXPERIMENT_ROOT / "outputs" / "delayed_polygon_gauge_diffusion"
 CANVAS = 128.0
 
 COL_RAW = "tab:orange"
-COL_MAP = "tab:blue"
+COL_DEC = "tab:blue"
 COL_POLY = "black"
 COL_NOISE = "0.72"
 COL_TRIGGER = "crimson"
@@ -68,8 +69,7 @@ class Replay:
     """Everything the figures need, aligned along the DDIM steps."""
 
     batch: object  # DelayedBatch
-    states: np.ndarray  # (B, S, 20) standardised noisy states X_t
-    mapped: np.ndarray  # (B, S, 10, 2) Gauge-mapped clean predictions
+    states: np.ndarray  # (B, S, 20) standardised noisy states Z_t
 
     @property
     def trig(self) -> int:
@@ -88,23 +88,10 @@ def capture(denoiser, diffusion, scaler, cfg, n_samples: int, seed: int, device,
     rec = _Recorder(denoiser)
     out = sample_delayed_batch(
         rec, diffusion, scaler, cfg.delayed, n_samples=n_samples, steps=steps,
-        seed=seed, device=device,
+        seed=seed, device=device, canvas_size=cfg.canvas_size,
     )
     states = np.stack(rec.states, axis=1)
-    mapped = np.full_like(out.x0_history, np.nan)
-    for i in range(out.phases.size):
-        if out.phases[i] >= 1:
-            mapped[:, i] = gauge_map_lambda(out.x0_history[:, i], out.polygons.hs, out.lambdas[:, i])
-    return Replay(batch=out, states=states, mapped=mapped)
-
-
-def _scaled_polygon(poly_xy: np.ndarray, center: np.ndarray, lam: float) -> np.ndarray:
-    """Vertices of ``{x : a_j^T (x - c) <= lam * d_j}`` = c + lam * (P - c).
-
-    This is the region the Gauge-mapped prediction is guaranteed to fall into at
-    multiplier ``lam``; it shrinks onto ``P`` as ``lam -> 1``.
-    """
-    return center + lam * (poly_xy - center)
+    return Replay(batch=out, states=states)
 
 
 def _view_box(batch, k: int, margin: float = 10.0):
@@ -112,28 +99,24 @@ def _view_box(batch, k: int, margin: float = 10.0):
     mask = batch.phases >= 1
     if np.any(mask):
         pts.append(batch.polygons.vertices[k])
-        pts.append(batch.x0_history[k][mask].reshape(-1, 2))
-    allp = np.concatenate(pts, axis=0)
+    pts.append(batch.x_final[k].reshape(-1, 2)[np.isfinite(batch.x_final[k]).all(axis=1)])
+    allp = np.concatenate([p for p in pts if np.size(p)], axis=0)
     lo = allp.min(axis=0) - margin
     hi = allp.max(axis=0) + margin
     return (lo[0], hi[0], lo[1], hi[1])
 
 
-def _panel(ax, poly_xy, raw, mapped, center, title, note, lam=None, show_mapped=True, view=None):
+def _draw_polygon(ax, poly_xy, center, alpha=0.05, label="P (frozen)"):
+    ax.plot(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], "-", color=COL_POLY, lw=1.4, label=label)
+    ax.fill(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], color=COL_POLY, alpha=alpha)
+    ax.scatter(center[0], center[1], marker="+", s=55, color="tab:green", label="reference c")
+
+
+def _panel(ax, poly_xy, stars, center, title, note, view=None):
     if poly_xy is not None:
-        ax.plot(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], "-", color=COL_POLY, lw=1.4,
-                label="P (frozen)")
-        ax.fill(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], color=COL_POLY, alpha=0.05)
-        ax.scatter(center[0], center[1], marker="+", s=55, color="tab:green", label="reference c")
-        # only draw the reachable set while it still fits the view (lam >> 1 is off-canvas)
-        if lam is not None and np.isfinite(lam) and 1.001 < lam <= 3.0:
-            sp = _scaled_polygon(poly_xy, center, lam)
-            ax.plot(_close(sp)[:, 0], _close(sp)[:, 1], "--", color="tab:green", lw=0.9, alpha=0.75,
-                    label="λ-scaled P (reachable set)")
-    ax.plot(_close(raw)[:, 0], _close(raw)[:, 1], "-o", ms=2.6, lw=1.1, color=COL_RAW, label="raw X0_hat")
-    if show_mapped:
-        ax.plot(_close(mapped)[:, 0], _close(mapped)[:, 1], "-o", ms=2.6, lw=1.1, color=COL_MAP,
-                label="Gauge-mapped")
+        _draw_polygon(ax, poly_xy, center)
+    for star, colour, label in stars:
+        ax.plot(_close(star)[:, 0], _close(star)[:, 1], "-o", ms=2.6, lw=1.1, color=colour, label=label)
     if view is None:
         ax.set_xlim(0, CANVAS)
         ax.set_ylim(0, CANVAS)
@@ -151,43 +134,36 @@ def figure_strip(rp: Replay, scaler, k: int, picks: list[int], path: Path) -> No
     b = rp.batch
     view = _view_box(b, k)
     fig, axes = plt.subplots(2, len(picks), figsize=(2.5 * len(picks), 5.9))
+    axes = np.atleast_2d(axes)
     for col, step in enumerate(picks):
         phase = PHASE_LABELS[int(b.phases[step])]
         raw = b.x0_history[k, step]
-        mapped = rp.mapped[k, step]
         has_poly = b.phases[step] >= 1
         poly_xy = b.polygons.vertices[k] if has_poly else None
         center = b.polygons.hs.center[k] if has_poly else np.zeros(2)
-        lam, gb, ga = b.lambdas[k, step], b.gauge_before[k, step], b.gauge_after[k, step]
-        va = b.violation_after[k, step]
+        gb = b.raw_gauge[k, step]
         x_t = scaler.denorm(rp.states[k, step].reshape(10, 2))
         head = f"step {step}  t={int(b.timesteps[step])}  [{phase}]"
-        note = f"λ={lam:.2f}  g_raw={gb:.2f}  g_map={ga:.2f}" if has_poly else "no polygon yet"
+        note = f"g_raw={gb:.2f}" if np.isfinite(gb) else "no polygon yet"
         ax = axes[0, col]
-        # both curves are always drawn: grey-orange = raw network prediction (NOT the
-        # output), blue = F_{P,lam}(raw) which is what the DDIM update consumes
-        _panel(ax, poly_xy, raw, mapped, center, head, note, lam=lam, show_mapped=has_poly, view=view)
+        _panel(ax, poly_xy, [(raw, COL_RAW, "raw Z0_hat")], center, head, note, view=view)
         if step == rp.trig:
             ax.set_facecolor("mistyrose")
             ax.set_title(head + "  <-- SWITCH", fontsize=6.5, color=COL_TRIGGER)
         ax2 = axes[1, col]
-        ax2.scatter(x_t[:, 0], x_t[:, 1], s=7, color=COL_NOISE, label="noisy X_t")
-        ax2.plot(_close(mapped)[:, 0], _close(mapped)[:, 1], "-o", ms=2.0, lw=1.0, color=COL_MAP)
+        ax2.scatter(x_t[:, 0], x_t[:, 1], s=7, color=COL_NOISE, label="noisy Z_t")
+        ax2.plot(_close(raw)[:, 0], _close(raw)[:, 1], "-o", ms=2.0, lw=1.0, color=COL_RAW)
         if has_poly:
             ax2.plot(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], "-", color=COL_POLY, lw=1.0, alpha=0.6)
         ax2.set_xlim(0, CANVAS)
         ax2.set_ylim(0, CANVAS)
         ax2.set_aspect("equal")
         ax2.tick_params(labelsize=5)
-        ax2.set_title("noisy X_t  +  mapped prediction", fontsize=6.5)
-        ax2.text(0.015, 0.015, f"violation(mapped)={va:.2f}", transform=ax2.transAxes, ha="left",
-                 va="bottom", fontsize=5.6, color="0.15",
-                 bbox=dict(fc="white", ec="none", alpha=0.75, pad=1.2))
+        ax2.set_title("noisy Z_t  +  raw prediction", fontsize=6.5)
     axes[0, 0].legend(fontsize=5, loc="upper right", frameon=False)
     axes[1, 0].legend(fontsize=5, loc="upper right", frameon=False)
-    fig.suptitle(f"sample {k}: TOP = raw prediction (orange, NOT the output) vs Gauge-mapped prediction "
-                 f"(blue = what is returned), zoomed on the frozen polygon;\n"
-                 f"BOTTOM = noisy state X_t + mapped prediction over the whole canvas"
+    fig.suptitle(f"sample {k}: TOP = raw prediction of the network (orange, NOT the output), zoomed on the "
+                 f"frozen polygon;\nBOTTOM = noisy latent state Z_t + raw prediction over the whole canvas"
                  f"   |   trigger at step {rp.trig}", fontsize=8.5)
     fig.tight_layout(rect=(0, 0, 1, 0.96))
     fig.subplots_adjust(hspace=0.30)
@@ -204,23 +180,21 @@ def figure_switch(rp: Replay, scaler, k: int, path: Path) -> None:
     for col, step in enumerate(picks):
         phase = PHASE_LABELS[int(b.phases[step])]
         raw = b.x0_history[k, step]
-        mapped = rp.mapped[k, step]
         has_poly = b.phases[step] >= 1
         poly_xy = b.polygons.vertices[k] if has_poly else None
         center = b.polygons.hs.center[k] if has_poly else np.zeros(2)
-        lam, gb, ga = b.lambdas[k, step], b.gauge_before[k, step], b.gauge_after[k, step]
+        gb = b.raw_gauge[k, step]
         ax = axes[0, col]
-        note = f"λ={lam:.2f}  g_raw={gb:.2f}  g_map={ga:.2f}" if has_poly else "no polygon yet"
-        _panel(ax, poly_xy, raw, mapped, center,
-               f"step {step}  t={int(b.timesteps[step])}  [{phase}]", note,
-               lam=lam, show_mapped=has_poly, view=view)
+        note = f"g_raw={gb:.2f}" if np.isfinite(gb) else "no polygon yet"
+        _panel(ax, poly_xy, [(raw, COL_RAW, "raw Z0_hat")], center,
+               f"step {step}  t={int(b.timesteps[step])}  [{phase}]", note, view=view)
         if step == t:
             ax.set_facecolor("mistyrose")
-            ax.set_title(f"step {step}  t={int(b.timesteps[step])}  TRIGGER\n"
+            ax.set_title(f"step {step}  t={int(b.timesteps[t])}  TRIGGER\n"
                          f"polygon built from THIS raw prediction", fontsize=6.5, color=COL_TRIGGER)
         ax2 = axes[1, col]
         x_t = scaler.denorm(rp.states[k, step].reshape(10, 2))
-        ax2.scatter(x_t[:, 0], x_t[:, 1], s=9, color=COL_NOISE, label="noisy X_t")
+        ax2.scatter(x_t[:, 0], x_t[:, 1], s=9, color=COL_NOISE, label="noisy Z_t")
         if has_poly:
             ax2.plot(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], "-", color=COL_POLY, lw=1.2)
             ax2.fill(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], color=COL_POLY, alpha=0.05)
@@ -229,12 +203,12 @@ def figure_switch(rp: Replay, scaler, k: int, path: Path) -> None:
         ax2.set_ylim(0, CANVAS)
         ax2.set_aspect("equal")
         ax2.tick_params(labelsize=5)
-        ax2.set_title("noisy X_t  +  raw prediction", fontsize=6.5)
+        ax2.set_title("noisy Z_t  +  raw prediction", fontsize=6.5)
     axes[0, 0].legend(fontsize=5.5, loc="upper right", frameon=False)
     fig.suptitle(
         f"sample {k}: the switch at step {rp.trig}.  Before it both conditions are Null tokens and no polygon "
         f"exists;\nat the trigger the polygon is built from the model's own prediction and frozen; every later "
-        f"step is conditioned on it and the Gauge map is applied.", fontsize=8.5)
+        f"step is conditioned on it -- but the prediction itself stays unconstrained.", fontsize=8.5)
     fig.tight_layout(rect=(0, 0, 1, 0.92))
     fig.subplots_adjust(hspace=0.30)
     fig.savefig(path, dpi=170)
@@ -242,61 +216,52 @@ def figure_switch(rp: Replay, scaler, k: int, path: Path) -> None:
 
 
 def figure_final(rp: Replay, scaler, k: int, path: Path) -> None:
-    """Trigger prediction -> final raw prediction -> final output (the mapped one)."""
+    """Trigger prediction -> final raw prediction -> decoded output."""
     b = rp.batch
     trig, last = rp.trig, rp.n_steps - 1
     view = _view_box(b, k, margin=10.0)
     fig, axes = plt.subplots(1, 3, figsize=(12.6, 4.6))
-
-    def draw_poly(ax):
-        poly_xy = b.polygons.vertices[k]
-        ax.plot(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], "-", color=COL_POLY, lw=1.6)
-        ax.fill(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], color=COL_POLY, alpha=0.05)
-        hs = b.polygons.hs
-        c = hs.center[k]
-        ax.scatter(c[0], c[1], marker="+", s=60, color="tab:green")
+    poly_xy = b.polygons.vertices[k]
+    center = b.polygons.hs.center[k]
 
     # (1) the prediction the polygon was built from
     ax = axes[0]
-    draw_poly(ax)
+    _draw_polygon(ax, poly_xy, center, alpha=0.05, label="P built here")
     raw_t = b.x0_history[k, trig]
     ax.plot(_close(raw_t)[:, 0], _close(raw_t)[:, 1], "-o", ms=3, lw=1.2, color=COL_RAW,
-            label="raw X0_hat at trigger")
+            label="raw Z0_hat at trigger")
     ax.set_title(f"1) trigger (step {trig}, t={int(b.timesteps[trig])})\n"
-                 f"polygon P built from this prediction: C={b.polygons.collision_ratio[k]:.2f}, "
-                 f"G_m={b.polygons.max_gauge[k]:.2f}, lambda_m={b.polygons.lambda_initial[k]:.1f}",
-                 fontsize=8)
+                 f"P built from this prediction: C={b.polygons.collision_ratio[k]:.2f}, "
+                 f"tau={b.polygons.cut_depth_tau[k]:.3f}, "
+                 f"{int(b.polygons.cut_mask[k].sum())} cut face(s)", fontsize=8)
 
-    # (2) the final raw prediction: still violates P (that is *why* the map is needed)
+    # (2) the final raw prediction: still violates P (that is why the decoder exists)
     ax = axes[1]
-    draw_poly(ax)
+    _draw_polygon(ax, poly_xy, center)
     raw_f = b.x0_history[k, last]
-    g_raw = b.halfspace_gauge_points(raw_f) if hasattr(b, "halfspace_gauge_points") else None
-    ax.plot(_close(raw_f)[:, 0], _close(raw_f)[:, 1], "-o", ms=3, lw=1.2, color=COL_RAW,
-            label="final raw X0_hat")
-    from .halfspace_ops import halfspace_gauge
-
     hs_k = b.polygons.hs.subset(np.array([k]))
     g = halfspace_gauge(raw_f[None], hs_k)[0]
     outside = g > 1.0
+    ax.plot(_close(raw_f)[:, 0], _close(raw_f)[:, 1], "-o", ms=3, lw=1.2, color=COL_RAW,
+            label="final raw Z0_hat")
     if np.any(outside):
         ax.scatter(raw_f[outside, 0], raw_f[outside, 1], s=42, facecolors="none",
                    edgecolors=COL_TRIGGER, lw=1.1, label=f"{int(outside.sum())} vertices outside P")
-    ax.set_title(f"2) final step {last} (t={int(b.timesteps[last])}): RAW network prediction\n"
-                 f"violation={b.violation_before[k, last]:.2f} px, max gauge={b.gauge_before[k, last]:.2f} "
-                 f"-> outside P", fontsize=8)
+    ax.set_title(f"2) final step {last} (t={int(b.timesteps[last])}): RAW prediction\n"
+                 f"violation={b.raw_violation[k, last]:.2f} px, max Gauge={b.raw_gauge[k, last]:.2f}"
+                 f" -> allowed to be outside", fontsize=8)
 
-    # (3) the output = F_{P,1}(raw): inside P by construction
+    # (3) the output = one decode of (2): inside P by construction
     ax = axes[2]
-    draw_poly(ax)
+    _draw_polygon(ax, poly_xy, center)
     out = b.x_final[k]
     ax.plot(_close(raw_f)[:, 0], _close(raw_f)[:, 1], ":", lw=1.0, color=COL_RAW, alpha=0.6,
             label="raw (reference)")
-    ax.plot(_close(out)[:, 0], _close(out)[:, 1], "-o", ms=3, lw=1.3, color=COL_MAP,
-            label="OUTPUT = F_{P,1}(raw)")
-    ax.set_title(f"3) output = F_(P,1)(raw)  (lambda=1)\n"
-                 f"violation={b.violation_after[k, last]:.2f} px, max gauge={b.gauge_after[k, last]:.2f} "
-                 f"-> strictly inside P", fontsize=8, color="darkgreen")
+    ax.plot(_close(out)[:, 0], _close(out)[:, 1], "-o", ms=3, lw=1.3, color=COL_DEC,
+            label="OUTPUT = D_P(raw)")
+    ax.set_title(f"3) output = D_P(Z0_hat), lambda = 1\n"
+                 f"violation={b.decoded_violation[k]:.2f} px, max Gauge={b.decoded_gauge[k]:.2f}"
+                 f" -> strictly inside P", fontsize=8, color="darkgreen")
 
     for ax in axes:
         ax.set_xlim(view[0], view[1])
@@ -315,30 +280,21 @@ def figure_final(rp: Replay, scaler, k: int, path: Path) -> None:
 def figure_trace(rp: Replay, k: int, path: Path) -> None:
     b = rp.batch
     steps = np.arange(rp.n_steps)
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 3.4))
+    fig, axes = plt.subplots(1, 2, figsize=(10.5, 3.6))
 
     ax = axes[0]
-    ax.plot(steps, b.lambdas[k], color="tab:green", label="λ")
+    ax.plot(steps, b.raw_gauge[k], color=COL_RAW, label="max Gauge of the raw Z0_hat")
+    ax.axhline(1.0, color="r", lw=0.9, ls=":", label="P boundary (g = 1)")
+    ax.axhline(b.decoded_gauge[k], color=COL_DEC, lw=1.4, ls="--", label="decoded output")
     ax.axvline(rp.trig, color=COL_TRIGGER, ls=":", label="trigger")
     ax.set_yscale("log")
     ax.set_xlabel("DDIM step")
-    ax.set_title("Gauge multiplier")
+    ax.set_title("raw prediction stays outside P; only the decode is inside")
     ax.legend(fontsize=7)
 
     ax = axes[1]
-    ax.plot(steps, b.gauge_before[k], color=COL_RAW, label="gauge(raw X0_hat)")
-    ax.plot(steps, b.gauge_after[k], color=COL_MAP, label="gauge(mapped)")
-    ax.plot(steps, b.lambdas[k], color="tab:green", ls="--", lw=0.9, label="λ")
-    ax.axhline(1.0, color="k", lw=0.7, ls=":")
-    ax.axvline(rp.trig, color=COL_TRIGGER, ls=":")
-    ax.set_yscale("log")
-    ax.set_xlabel("DDIM step")
-    ax.set_title("gauge of the clean prediction (stays below λ)")
-    ax.legend(fontsize=7)
-
-    ax = axes[2]
-    ax.plot(steps, b.violation_before[k], color=COL_RAW, label="violation(raw)")
-    ax.plot(steps, b.violation_after[k], color=COL_MAP, label="violation(mapped)")
+    ax.plot(steps, b.raw_violation[k], color=COL_RAW, label="violation(raw)")
+    ax.axhline(0.0, color=COL_DEC, lw=1.4, ls="--", label="violation(decoded) = 0")
     ax.axvline(rp.trig, color=COL_TRIGGER, ls=":")
     ax.set_xlabel("DDIM step")
     ax.set_ylabel("px")
@@ -365,25 +321,19 @@ def animation_replay(rp: Replay, scaler, k: int, path: Path, fps: int = 5) -> No
         ax.tick_params(labelsize=6)
         if has_poly:
             poly_xy = b.polygons.vertices[k]
-            ax.plot(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], "-", color=COL_POLY, lw=1.3)
-            ax.fill(_close(poly_xy)[:, 0], _close(poly_xy)[:, 1], color=COL_POLY, alpha=0.05)
-            lam_now = float(b.lambdas[k, i])
-            if np.isfinite(lam_now) and 1.001 < lam_now <= 3.0:
-                sp = _scaled_polygon(poly_xy, b.polygons.hs.center[k], lam_now)
-                ax.plot(_close(sp)[:, 0], _close(sp)[:, 1], "--", color="tab:green", lw=0.9, alpha=0.75,
-                        label="λ-scaled P")
+            _draw_polygon(ax, poly_xy, b.polygons.hs.center[k], alpha=0.05)
         x_t = scaler.denorm(rp.states[k, i].reshape(10, 2))
-        ax.scatter(x_t[:, 0], x_t[:, 1], s=18, color=COL_NOISE, label="noisy X_t")
+        ax.scatter(x_t[:, 0], x_t[:, 1], s=18, color=COL_NOISE, label="noisy Z_t")
         ax.plot(_close(b.x0_history[k, i])[:, 0], _close(b.x0_history[k, i])[:, 1],
-                "-o", ms=3, lw=1.2, color=COL_RAW, label="raw X0_hat")
-        if has_poly:
-            ax.plot(_close(rp.mapped[k, i])[:, 0], _close(rp.mapped[k, i])[:, 1],
-                    "-o", ms=3, lw=1.2, color=COL_MAP, label="mapped")
+                "-o", ms=3, lw=1.2, color=COL_RAW, label="raw Z0_hat")
+        if i == rp.n_steps - 1 and np.isfinite(b.x_final[k]).all():
+            ax.plot(_close(b.x_final[k])[:, 0], _close(b.x_final[k])[:, 1],
+                    "-o", ms=3, lw=1.3, color=COL_DEC, label="decoded output")
         phase = PHASE_LABELS[int(b.phases[i])]
+        g = b.raw_gauge[k, i]
         ax.set_title(f"step {i}/{rp.n_steps - 1}   t={int(b.timesteps[i])}   [{phase}]\n"
-                     f"λ={b.lambdas[k, i]:.2f}    violation(mapped)="
-                     f"{0.0 if not np.isfinite(b.violation_after[k, i]) else b.violation_after[k, i]:.2f}",
-                     fontsize=8, color=COL_TRIGGER if i == rp.trig else "black")
+                     f"g(raw)={0.0 if not np.isfinite(g) else g:.2f}", fontsize=8,
+                     color=COL_TRIGGER if i == rp.trig else "black")
         ax.legend(fontsize=6, loc="upper left", frameon=False)
 
     FuncAnimation(fig, draw, frames=rp.n_steps, interval=1000 // fps).save(path, writer=PillowWriter(fps=fps))
@@ -398,15 +348,10 @@ def step_records(rp: Replay, scaler, k: int) -> dict:
             "step": i,
             "timestep": int(b.timesteps[i]),
             "phase": PHASE_LABELS[int(b.phases[i])],
-            "lambda": float(b.lambdas[k, i]),
-            "gauge_raw": float(b.gauge_before[k, i]),
-            "gauge_mapped": float(b.gauge_after[k, i]),
-            "violation_raw": float(b.violation_before[k, i]),
-            "violation_mapped": float(b.violation_after[k, i]),
-            "relative_displacement": float(b.rel_displacement[k, i]),
-            "noisy_x_t": scaler.denorm(rp.states[k, i].reshape(10, 2)).tolist(),
-            "raw_x0": b.x0_history[k, i].tolist(),
-            "mapped_x0": rp.mapped[k, i].tolist(),
+            "raw_gauge": float(b.raw_gauge[k, i]),
+            "raw_violation": float(b.raw_violation[k, i]),
+            "noisy_z_t": scaler.denorm(rp.states[k, i].reshape(10, 2)).tolist(),
+            "raw_z0": b.x0_history[k, i].tolist(),
         })
     mask = b.polygons.hs.mask[k]
     return {
@@ -415,6 +360,7 @@ def step_records(rp: Replay, scaler, k: int) -> dict:
         "trigger_timestep": int(b.timesteps[rp.trig]),
         "n_null_steps": int(np.sum(b.phases == 0)),
         "n_conditioned_steps": int(np.sum(b.phases >= 2)),
+        "decoder": {"lambda": 1.0, "calls": 1, "inside_ddim_loop": False},
         "polygon": {
             "vertices": b.polygons.vertices[k].tolist(),
             "center": b.polygons.hs.center[k].tolist(),
@@ -422,7 +368,18 @@ def step_records(rp: Replay, scaler, k: int) -> dict:
             "d": b.polygons.hs.d[k][mask].tolist(),
             "collision_ratio": float(b.polygons.collision_ratio[k]),
             "max_gauge": float(b.polygons.max_gauge[k]),
-            "lambda_initial": float(b.polygons.lambda_initial[k]),
+            "cut_depth_tau": float(b.polygons.cut_depth_tau[k]),
+            "num_cut_edges": int(b.polygons.cut_mask[k].sum()),
+            "center_offset_ratio": float(b.polygons.center_offset_ratio[k]),
+        },
+        "final": {
+            "raw_z0": b.x0_raw_final[k].tolist(),
+            "decoded": b.x_final[k].tolist(),
+            "raw_max_gauge": float(b.raw_gauge[k, -1]),
+            "raw_max_violation": float(b.raw_violation[k, -1]),
+            "decoded_max_gauge": float(b.decoded_gauge[k]),
+            "decoded_max_violation": float(b.decoded_violation[k]),
+            "relative_displacement": float(b.rel_displacement[k]),
         },
         "steps": rows,
     }
@@ -487,13 +444,13 @@ def main(argv=None) -> int:
         "samples": picks,
         "files": files,
         "how_to_read": {
-            "strip": "TOP row = raw X0_hat of the network at that step; BOTTOM row = the noisy state X_t "
-                     "(grey) plus the Gauge-mapped prediction that the DDIM update consumes",
+            "strip": "TOP row = raw Z0_hat of the network at that step (no map is applied); "
+                     "BOTTOM row = the noisy latent state Z_t (grey) plus the raw prediction",
             "switch": "the 5 steps around the trigger; the polygon appears at the trigger and is frozen",
-            "trace": "lambda, gauge of the clean prediction, and half-space violation per step",
-            "final": "trigger prediction -> final RAW prediction (violates P) -> final output "
-                     "F_(P,1)(raw) (inside P): the map constrains the output, not the raw prediction",
-            "replay": "animated version of the strip",
+            "trace": "raw Gauge per step (always above the g = 1 boundary) and the decoded value",
+            "final": "trigger prediction -> final RAW prediction (violates P) -> the single decode "
+                     "D_P(raw) (inside P): the decoder constrains the output, not the prediction",
+            "replay": "animated version of the strip; the last frame adds the decoded output",
         },
     }, outdir / "index.json")
     print(f"[viz] wrote {len(files)} files to {outdir}")

@@ -1,26 +1,25 @@
-"""Sampling: Null -> trigger -> fixed polygon -> contracting Gauge -> DDIM.
+"""Sampling: Null -> trigger -> frozen conditions -> plain DDIM -> one Gauge decode.
 
-The reverse process is the project's DDIM transition (``diffusion.ddim``) with the
-predicted clean sample replaced by its Gauge image (plan section 7):
+The reverse process runs entirely in the *unconstrained* latent space (plan §1):
+the network predicts the raw clean star ``Z0_hat``, which is allowed to lie outside
+the polygon, and the project's DDIM transition consumes that raw prediction:
 
-    eps_t   = eps_theta(X_t, t, S_m, G_m)                      (7.1)
-    X0_hat  = (X_t - sqrt(1-abar_t) eps_t) / sqrt(abar_t)       (7.2)
-    X0_til  = F_{P_m, lam_t}(X0_hat)                            (7.3)
-    eps_til = (X_t - sqrt(abar_t) X0_til) / sqrt(1-abar_t)      (7.4)
-    X_t'    = sqrt(abar_t') X0_til + sqrt(1-abar_t'-sigma^2) eps_til   (7.5)
+    eps_t   = eps_theta(Z_t, t, S_m, G_m)                     (§4.2)
+    Z0_hat  = (Z_t - sqrt(1-abar_t) eps_t) / sqrt(abar_t)
+    Z_t'    = sqrt(abar_t') Z0_hat + sqrt(1-abar_t'-sigma^2) eps_t
 
-``eta = 0`` (the project's sampling setting) gives ``sigma = 0``; a non-zero
-``eta`` keeps the project sampler's own variance term and only substitutes the
-consistent ``(X0_til, eps_til)`` pair.  The timestep grid, the ``abar`` convention
-(``alpha_prev_mode="next_timestep"``) and the terminal ``abar = 1`` convention are
-reused unchanged from ``diffusion.ddim``.
+No Gauge map, no re-derived ``eps_til``, no feedback into the DDIM state.
 
-Trigger: at the first sampling time ``t <= t_m`` the prediction uses both Null
-tokens; that prediction is what the polygon is built from (section 9.3).  From
-that same step on, ``lambda(t_m) = lambda_m`` -- a near-identity map (<= 5 %
-relative displacement, section 5.2) -- is applied, and every later step feeds the
-frozen ``(S_m, G_m)`` pair into the same network with ``lambda`` contracting to
-exactly 1 at the final clean step.
+After the last network prediction the decoder is applied exactly once (§4.3):
+
+    X_out = D_{P_m}(Z0_hat) = F_{P_m, 1}(Z0_hat)
+
+Only samples with a valid frozen polygon are decoded; invalid samples keep ``NaN``
+coordinates and are reported as invalid -- they never receive a fabricated output.
+
+Trigger (§4.1): at the first sampling time ``t <= t_m`` both conditions are Null
+tokens; that prediction provides ``S_m`` and the polygon ``P_m``, which are then
+frozen for the rest of the run.
 """
 
 from __future__ import annotations
@@ -34,20 +33,22 @@ from ..diffusion.ddim import ddim_timesteps
 from ..diffusion.gaussian_diffusion import GaussianDiffusion, _extract
 from ..models.normalization import CoordScaler
 from .config import DelayedConfig
-from .gauge_schedule import lambda_from_progress, progress_u
 from .halfspace_ops import HalfspaceSet, gauge_map_lambda, halfspace_gauge, halfspace_violation
 from .polygon_generator import FAIL_LABELS, PolygonBatch, generate_polygons
 from .star_features import extract_star_features
 
 PHASE_LABELS = {0: "null", 1: "trigger", 2: "conditioned", 3: "final"}
 
+#: the only multiplier the decoder is ever evaluated with (plan §4.4)
+DECODER_LAMBDA: float = 1.0
+
 
 @dataclass
 class DelayedBatch:
     """Result of one batched delayed-conditioning sampling run."""
 
-    x_final: np.ndarray  # (B, 10, 2) physical, Gauge-mapped with lambda = 1
-    x0_raw_final: np.ndarray  # (B, 10, 2) network prediction before the last map
+    x_final: np.ndarray  # (B, 10, 2) physical, decoded once with lambda = 1
+    x0_raw_final: np.ndarray  # (B, 10, 2) raw network prediction of the last step
     trigger_center: np.ndarray  # (B, 2)
     trigger_theta: np.ndarray  # (B,)
     trigger_scale: np.ndarray  # (B,)
@@ -55,12 +56,11 @@ class DelayedBatch:
     polygons: PolygonBatch
     timesteps: np.ndarray  # (S,)
     phases: np.ndarray  # (S,) per transition
-    lambdas: np.ndarray  # (B, S)
-    gauge_before: np.ndarray  # (B, S)
-    gauge_after: np.ndarray  # (B, S)
-    violation_before: np.ndarray  # (B, S)
-    violation_after: np.ndarray  # (B, S)
-    rel_displacement: np.ndarray  # (B, S)
+    raw_gauge: np.ndarray  # (B, S) max Gauge of the raw prediction (NaN before trigger)
+    raw_violation: np.ndarray  # (B, S) max half-space violation of the raw prediction
+    decoded_gauge: np.ndarray  # (B,) max Gauge of the final decoded output
+    decoded_violation: np.ndarray  # (B,) max half-space violation of the output
+    rel_displacement: np.ndarray  # (B,) ||X_out - Z0_hat|| / ||Z0_hat - c||
     valid: np.ndarray  # (B,)
     reasons: list[str] = field(default_factory=list)
     x0_history: np.ndarray | None = None  # (B, S, 10, 2) raw clean predictions
@@ -93,24 +93,27 @@ class DelayedBatch:
             "n_conditioned_steps": self.n_conditioned_steps,
             "trigger_step_index": self.trigger_index,
             "trigger_timestep": int(self.timesteps[self.trigger_index]) if self.trigger_index >= 0 else None,
-            "lambda_initial": _stats(self.polygons.lambda_initial[ok]),
-            "max_gauge_initial": _stats(self.polygons.max_gauge[ok]),
             "collision_ratio": _stats(self.polygons.collision_ratio[ok]),
-            "gauge_after_final": _stats(self.gauge_after[ok, -1]),
-            "violation_after_final": _stats(self.violation_after[ok, -1]),
+            "max_gauge_initial": _stats(self.polygons.max_gauge[ok]),
+            "raw_max_gauge_final": _stats(self.raw_gauge[ok, -1]),
+            "raw_max_violation_final": _stats(self.raw_violation[ok, -1]),
+            "decoded_max_gauge": _stats(self.decoded_gauge[ok]),
+            "decoded_max_violation": _stats(self.decoded_violation[ok]),
+            "decoder_lambda": DECODER_LAMBDA,
         }
 
 
 def _stats(x: np.ndarray) -> dict:
     x = np.asarray(x, dtype=np.float64).ravel()
+    x = x[np.isfinite(x)]
     if x.size == 0:
         return {}
     return {
         "count": int(x.size),
-        "min": float(np.nanmin(x)),
-        "mean": float(np.nanmean(x)),
-        "p50": float(np.nanpercentile(x, 50)),
-        "max": float(np.nanmax(x)),
+        "min": float(np.min(x)),
+        "mean": float(np.mean(x)),
+        "p50": float(np.percentile(x, 50)),
+        "max": float(np.max(x)),
     }
 
 
@@ -124,7 +127,6 @@ def sample_delayed_batch(
     steps: int = 50,
     seed: int = 0,
     eta: float = 0.0,
-    gauge_feedback: bool = True,
     canvas_size: float = 128.0,
     device: torch.device | str = "cpu",
     generator: torch.Generator | None = None,
@@ -136,7 +138,6 @@ def sample_delayed_batch(
     t_trigger = int(cfg.trigger_timestep)
     if not (0 <= t_trigger < diffusion.num_timesteps):
         raise ValueError(f"trigger timestep {t_trigger} outside [0, {diffusion.num_timesteps})")
-    abar_np = diffusion.alphas_cumprod.detach().cpu().numpy().astype(np.float64)
     n_trans = len(ts) - 1
 
     if generator is None:
@@ -157,12 +158,8 @@ def sample_delayed_batch(
     valid = np.ones(n_samples, dtype=bool)
     reasons = [""] * n_samples
 
-    lambdas = np.ones((n_samples, n_trans))
-    g_before = np.full((n_samples, n_trans), np.nan)
-    g_after = np.full((n_samples, n_trans), np.nan)
-    v_before = np.full((n_samples, n_trans), np.nan)
-    v_after = np.full((n_samples, n_trans), np.nan)
-    rel_disp = np.full((n_samples, n_trans), np.nan)
+    g_raw = np.full((n_samples, n_trans), np.nan)
+    v_raw = np.full((n_samples, n_trans), np.nan)
     phases = np.zeros(n_trans, dtype=np.int64)
     x0_hist = np.zeros((n_samples, n_trans, 10, 2)) if keep_predictions else None
     x_final = np.full((n_samples, 10, 2), np.nan)
@@ -178,14 +175,16 @@ def sample_delayed_batch(
         eps = denoiser(x, t, cond if triggered else cond_null)
         x0_hat = (x - torch.sqrt(1.0 - abar_t) * eps) / torch.sqrt(abar_t)
         x0_phys = scaler.torch_denorm(x0_hat.reshape(n_samples, 10, 2)).detach().cpu().numpy()
+        if x0_hist is not None:
+            x0_hist[:, i] = x0_phys
 
-        lam_vec = np.ones(n_samples)
         if not triggered and t_int <= t_trigger:
             feats = extract_star_features(x0_phys, cfg.star_features)
             rng = np.random.default_rng([int(seed), 7919])
-            seed_vertices = np.where(feats.valid[:, None, None], x0_phys, feats.fitted_vertices())
+            # no Ground-Truth / fitted-star fallback: an unusable prediction is
+            # reported as invalid_trigger_star by the generator itself (§5.2.1)
             polygon = generate_polygons(
-                seed_vertices, feats, rng, cfg.polygon_generator, cfg.gauge_schedule
+                x0_phys, feats, rng, cfg.polygon_generator, cfg.gauge_schedule
             )
             trig_center, trig_theta = feats.center, feats.theta
             trig_scale, trig_resid = feats.scale, feats.residual
@@ -204,59 +203,50 @@ def sample_delayed_batch(
                 ref=_polygon_tensors(polygon, canvas_size, device)[2],
             )
             triggered = True
-            lam_vec = np.where(np.isfinite(polygon.lambda_initial), polygon.lambda_initial, 1.0)
             phases[i] = 1
         elif triggered:
             phases[i] = 3 if terminal else 2
-            if terminal:
-                lam_vec = np.ones(n_samples)
-            else:
-                lam_vec = lambda_from_progress(
-                    progress_u(t_int, t_trigger, abar_np),
-                    np.where(np.isfinite(polygon.lambda_initial), polygon.lambda_initial, 1.0),
-                )
         else:
             phases[i] = 0
 
-        lambdas[:, i] = lam_vec
-        x0_mapped = x0_phys
         if triggered and polygon is not None:
-            hs = polygon.hs
-            g_before[:, i] = np.max(halfspace_gauge(x0_phys, hs), axis=1)
-            v_before[:, i] = np.max(halfspace_violation(x0_phys, hs), axis=1)
-            if gauge_feedback:
-                x0_mapped = gauge_map_lambda(x0_phys, hs, lam_vec)
-            g_after[:, i] = np.max(halfspace_gauge(x0_mapped, hs), axis=1)
-            v_after[:, i] = np.max(halfspace_violation(x0_mapped, hs), axis=1)
-            with np.errstate(invalid="ignore", divide="ignore"):
-                rel_disp[:, i] = np.max(
-                    np.linalg.norm(x0_mapped - x0_phys, axis=2)
-                    / np.maximum(np.linalg.norm(x0_phys - hs.center[:, None, :], axis=2), 1e-12),
-                    axis=1,
-                )
-        if x0_hist is not None:
-            x0_hist[:, i] = x0_phys
+            g_raw[:, i] = np.max(halfspace_gauge(x0_phys, polygon.hs), axis=1)
+            v_raw[:, i] = np.max(halfspace_violation(x0_phys, polygon.hs), axis=1)
 
-        x0_mapped_norm = scaler.torch_norm(
-            torch.from_numpy(x0_mapped).to(device).float().reshape(n_samples, 10, 2)
+        # ---- the DDIM state always uses the raw prediction (§4.2)
+        x0_norm = scaler.torch_norm(
+            torch.from_numpy(x0_phys).to(device).float().reshape(n_samples, 10, 2)
         ).reshape(n_samples, 20)
         if terminal:
-            x = x0_mapped_norm
-            x_final = x0_mapped
+            x = x0_norm
             x0_raw_final = x0_phys
         else:
-            eps_used = (
-                diffusion.eps_from_x0(x, t, x0_mapped_norm)
-                if triggered and gauge_feedback
-                else eps
-            )
-            x = _advance(x, t, t_next, x0_mapped_norm, eps_used, diffusion, eta, gen, abar_t)
+            x = _advance(x, t, t_next, x0_norm, eps, diffusion, eta, gen, abar_t)
 
     if polygon is None:  # pragma: no cover - only if t_m is above the whole grid
         raise RuntimeError(
             f"the trigger timestep {t_trigger} was never reached by the DDIM grid "
             f"(sampling times {int(ts[0])}..{int(ts[-1])})"
         )
+
+    # ---- §4.3: exactly one decode, lambda = 1, valid polygons only
+    valid_idx = np.flatnonzero(valid)
+    if valid_idx.size:
+        hs_valid = polygon.hs.subset(valid_idx)
+        x_final[valid_idx] = gauge_map_lambda(
+            x0_raw_final[valid_idx], hs_valid, np.full(valid_idx.size, DECODER_LAMBDA)
+        )
+    decoded_gauge = np.full(n_samples, np.nan)
+    decoded_violation = np.full(n_samples, np.nan)
+    rel_disp = np.full(n_samples, np.nan)
+    if valid_idx.size:
+        hs_valid = polygon.hs.subset(valid_idx)
+        out = x_final[valid_idx]
+        decoded_gauge[valid_idx] = np.max(halfspace_gauge(out, hs_valid), axis=1)
+        decoded_violation[valid_idx] = np.max(halfspace_violation(out, hs_valid), axis=1)
+        num = np.linalg.norm(out - x0_raw_final[valid_idx], axis=2)
+        den = np.linalg.norm(x0_raw_final[valid_idx] - hs_valid.center[:, None, :], axis=2)
+        rel_disp[valid_idx] = (num / np.maximum(den, 1e-12)).max(axis=1)
 
     return DelayedBatch(
         x_final=x_final,
@@ -268,11 +258,10 @@ def sample_delayed_batch(
         polygons=polygon,
         timesteps=ts.detach().cpu().numpy(),
         phases=phases,
-        lambdas=lambdas,
-        gauge_before=g_before,
-        gauge_after=g_after,
-        violation_before=v_before,
-        violation_after=v_after,
+        raw_gauge=g_raw,
+        raw_violation=v_raw,
+        decoded_gauge=decoded_gauge,
+        decoded_violation=decoded_violation,
         rel_displacement=rel_disp,
         valid=valid,
         reasons=reasons,
@@ -280,20 +269,20 @@ def sample_delayed_batch(
     )
 
 
-def _advance(x, t, t_next, x0_til, eps_til, diffusion, eta, gen, abar_t):
-    """The project's DDIM transition, fed with the Gauge-consistent x0/eps pair."""
+def _advance(x, t, t_next, x0, eps, diffusion, eta, gen, abar_t):
+    """The project's DDIM transition, fed with the *raw* ``(x0, eps)`` pair."""
     abar_next = _extract(diffusion.alphas_cumprod, t_next, x.dim())
     if eta <= 0.0:
-        return torch.sqrt(abar_next) * x0_til + torch.sqrt(
+        return torch.sqrt(abar_next) * x0 + torch.sqrt(
             torch.clamp(1.0 - abar_next, min=0.0)
-        ) * eps_til
+        ) * eps
     sigma = (
         eta
         * torch.sqrt((1.0 - abar_next) / (1.0 - abar_t))
         * torch.sqrt(torch.clamp(1.0 - abar_t / abar_next, min=0.0))
     )
-    dir_xt = torch.sqrt(torch.clamp(1.0 - abar_next - sigma**2, min=0.0)) * eps_til
-    out = torch.sqrt(abar_next) * x0_til + dir_xt
+    dir_xt = torch.sqrt(torch.clamp(1.0 - abar_next - sigma**2, min=0.0)) * eps
+    out = torch.sqrt(abar_next) * x0 + dir_xt
     return out + sigma * torch.randn(x.shape, generator=gen, device=x.device, dtype=x.dtype)
 
 
@@ -316,7 +305,6 @@ def sample_delayed(
     steps: int = 50,
     seed: int = 0,
     eta: float = 0.0,
-    gauge_feedback: bool = True,
     canvas_size: float = 128.0,
     device: torch.device | str = "cpu",
 ) -> DelayedBatch:
@@ -324,5 +312,5 @@ def sample_delayed(
     return sample_delayed_batch(
         denoiser, diffusion, scaler, cfg,
         n_samples=1, steps=steps, seed=seed, eta=eta,
-        gauge_feedback=gauge_feedback, canvas_size=canvas_size, device=device,
+        canvas_size=canvas_size, device=device,
     )

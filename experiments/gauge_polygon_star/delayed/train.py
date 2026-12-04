@@ -1,17 +1,20 @@
-"""Joint training with the delayed conditioning mechanism (plan section 8).
+"""Joint training with the delayed conditioning mechanism.
 
 Both phases are trained with the *same* network and the same condition logic that
-inference uses (section 8: "训练和推理必须使用同一套条件生成逻辑"):
+inference uses:
 
-* prefix ``t > t_m``: ``S_t = Null_S``, ``G_t = Null_G``, target ``X0``;
+* prefix ``t > t_m``: ``S_t = Null_S``, ``G_t = Null_G``, target ``Z0 = X0``;
 * suffix ``t <= t_m``: conditions ``(S_m, G_m)`` come from an EMA teacher's
   prediction at ``t_m`` (never from the Ground-Truth star), frozen with
-  stop-gradient, and the clean target is the *time-varying* Gauge image
-  ``X0^{(t)} = F_{P_m, lambda(t)}(X0)`` with ``lambda`` from the same schedule the
-  sampler uses.
+  stop-gradient, and the clean target is the **raw latent star** ``Z0 = X0``.
 
-``L = L_pre + L_post``, each normalised by its own valid sample count (section
-8.4).  Polygon-generation failures are *counted*, never replaced by Ground Truth.
+Plan §3: the training variable and the sampling variable must be the same.  The
+network always predicts the *undecoded* latent star; the Gauge decoder is applied
+once on the final prediction at sampling time and never inside training targets or
+the reverse process.  No Gauge-image mapping is applied to any target.
+
+``L = L_pre + L_post``, each normalised by its own valid sample count.  Polygon
+construction failures are *counted*, never replaced by Ground Truth.
 """
 
 from __future__ import annotations
@@ -40,11 +43,9 @@ from ..utils import (
     sha256_file,
 )
 from .config import ExperimentConfig
-from .gauge_schedule import progress_u, switch_mismatch
 from .model import DelayedDenoiser, load_backbone_from_checkpoint, polygon_condition_tensors
 from .polygon_generator import FAIL_LABELS, generate_polygons
 from .star_features import extract_star_features
-from .torch_ops import map_torch, progress_u_torch, schedule_lambda_torch
 
 OUTPUT_ROOT = EXPERIMENT_ROOT / "outputs" / "delayed_polygon_gauge_diffusion"
 
@@ -65,7 +66,6 @@ class ConditionBank:
     failure: np.ndarray  # (N,)
     residual: np.ndarray  # (N,)
     polygon_summary: dict = field(default_factory=dict)
-    switch_stats: dict = field(default_factory=dict)
     epoch: int = 0
     ema_step: int = 0
 
@@ -91,7 +91,6 @@ class ConditionBank:
             },
             "polygon": self.polygon_summary,
             "star_feature_residual": _stats(self.residual),
-            "switch_mismatch_ground_truth": self.switch_stats,
         }
 
 
@@ -199,6 +198,11 @@ def build_condition_bank(
     collision = np.full(n, np.nan)
     failure = np.zeros(n, dtype=np.int64)
     residual = np.full(n, np.nan)
+    cut_tau = np.full(n, np.nan)
+    offset_ratio = np.full(n, np.nan)
+    area_ratio = np.full(n, np.nan)
+    star_scale = np.full(n, np.nan)
+    trigger_ok = np.zeros(n, dtype=bool)
 
     for start in range(0, n, chunk):
         sl = slice(start, min(start + chunk, n))
@@ -211,9 +215,9 @@ def build_condition_bank(
         x0_hat = diffusion.predict_x0_from_eps(xt, t, eps).detach().cpu().numpy().reshape(b, 10, 2)
         x0_hat_phys = scaler.denorm(x0_hat)
         feats = extract_star_features(x0_hat_phys, cfg.delayed.star_features)
-        seed_vertices = np.where(feats.valid[:, None, None], x0_hat_phys, feats.fitted_vertices())
+        # no fitted-star fallback (plan §5.2.1): an unusable prediction stays invalid
         polys = generate_polygons(
-            seed_vertices, feats, rng,
+            x0_hat_phys, feats, rng,
             cfg.delayed.polygon_generator, cfg.delayed.gauge_schedule,
         )
         star_feats[sl] = feats.feature_matrix(cfg.canvas_size)
@@ -232,10 +236,16 @@ def build_condition_bank(
         max_gauge[sl] = polys.max_gauge
         collision[sl] = polys.collision_ratio
         failure[sl] = np.where(feats.valid, polys.failure, np.array(
-            [1] * b, dtype=np.int64))  # 1 = "degenerate_star"
+            [1] * b, dtype=np.int64))  # 1 = "invalid_trigger_star"
         residual[sl] = feats.residual
+        if polys.cut_depth_tau is not None:
+            cut_tau[sl] = polys.cut_depth_tau
+            offset_ratio[sl] = polys.center_offset_ratio
+            area_ratio[sl] = polys.area_ratio
+            star_scale[sl] = polys.scale
+            trigger_ok[sl] = polys.trigger_valid
 
-    # polygon-generation statistics of this refresh
+    # polygon-construction statistics of this refresh
     from .halfspace_ops import HalfspaceSet
     from .polygon_generator import PolygonBatch
 
@@ -244,28 +254,17 @@ def build_condition_bank(
         hs=hs, collision_ratio=collision, max_gauge=max_gauge, lambda_initial=lambda_m,
         area=area, inradius=inradius, n_vertices=mask.sum(axis=1), edge_count=edge_count,
         cut_mask=cut_mask, attempts=attempts, valid=valid, failure=failure,
-        n_faces=n_faces,
+        n_faces=n_faces, trigger_valid=trigger_ok, cut_depth_tau=cut_tau,
+        center_offset_ratio=offset_ratio, area_ratio=area_ratio, scale=star_scale,
+        collision_target=float(cfg.delayed.polygon_generator.collision_target),
     )
     polygon_summary = pb.summary()
-
-    # section 8.3: Delta_switch on the *Ground-Truth* star, for reporting only
-    ok = valid
-    switch_stats: dict = {}
-    if np.any(ok):
-        from .halfspace_ops import HalfspaceSet as _HS, gauge_map_lambda
-
-        hs_ok = _HS(normals=normals[ok], d=d[ok], center=center[ok], mask=mask[ok])
-        lam = np.where(np.isfinite(lambda_m[ok]), lambda_m[ok], 1.0)
-        mapped = gauge_map_lambda(star_vertices[ok], hs_ok, lam)
-        num = np.linalg.norm(mapped - star_vertices[ok], axis=2)
-        den = np.linalg.norm(star_vertices[ok] - hs_ok.center[:, None, :], axis=2) + 1e-12
-        switch_stats = _stats((num / den).max(axis=1))
 
     return ConditionBank(
         star_feats=star_feats, normals=normals, d=d, center=center, mask=mask,
         valid=valid, lambda_m=lambda_m, max_gauge=max_gauge, collision=collision,
         failure=failure, residual=residual, polygon_summary=polygon_summary,
-        switch_stats=switch_stats, epoch=epoch, ema_step=ema_step,
+        epoch=epoch, ema_step=ema_step,
     )
 
 
@@ -284,22 +283,15 @@ def update_ema(ema: DelayedDenoiser, model: DelayedDenoiser, decay: float) -> No
             pe.copy_(pm)
 
 
-def _post_targets(
-    x0n_sub: torch.Tensor,
-    idx: torch.Tensor,
-    t: torch.Tensor,
-    bank: BankTensors,
-    scaler: CoordScaler,
-    diffusion: GaussianDiffusion,
-    t_trigger: int,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Gauge-mapped clean target for the suffix phase (torch, on device)."""
-    cond = bank.gather(idx)
-    x0_phys = scaler.torch_denorm(x0n_sub.reshape(-1, 10, 2))
-    u = progress_u_torch(t, t_trigger, diffusion.alphas_cumprod)
-    lam = schedule_lambda_torch(u, cond["lambda_m"])
-    mapped = map_torch(x0_phys, cond["normals"], cond["d"], cond["center"], cond["mask"], lam)
-    return scaler.torch_norm(mapped).reshape(mapped.shape[0], 20), lam
+def _post_clean_target(x0n_sub: torch.Tensor) -> torch.Tensor:
+    """Clean target of the suffix phase: the **raw** latent star ``Z0 = X0``.
+
+    Plan §3.1: the network predicts the undecoded latent variable, so the target is
+    the data itself.  The retired implementation mapped it through
+    ``F_{P_m, lambda(t)}``, which made the learned variable differ from the variable
+    the sampler decodes -- that is exactly the train/inference mismatch being fixed.
+    """
+    return x0n_sub
 
 
 def evaluate_batch(
@@ -333,7 +325,7 @@ def evaluate_batch(
             parts = [out[k] for k in ("val_pre", "val_post") if np.isfinite(out[k])]
             out["val_total"] = float(np.sum(parts)) if parts else float("nan")
             return out
-        tgt, _ = _post_targets(x0n[sel], idx[sel], t[sel], bank, scaler, diffusion, t_trigger)
+        tgt = _post_clean_target(x0n[sel])
         xt = diffusion.q_sample(tgt, t[sel], noise[sel])
         cond = bank.gather(idx[sel])
         eps = model(
@@ -461,7 +453,6 @@ def main(argv=None) -> int:
     val_bank: ConditionBank | None = None
     val_bank_t: BankTensors | None = None
     val_bank_frozen = False
-    switch_history: list[dict] = []
     best_val = float("inf")
     best_epoch = -1
     patience = int(train_cfg.get("early_stop_patience", 80))
@@ -496,10 +487,9 @@ def main(argv=None) -> int:
                         val_bank_frozen = True
                         print(f"  [epoch {epoch}] validation condition bank frozen "
                               f"(valid {val_bank.valid_fraction*100:.1f}%)")
-                switch_history.append({"epoch": epoch, **bank.switch_stats})
                 print(f"  [epoch {epoch}] conditions refreshed in {time.perf_counter()-t_ref:.1f}s  "
                       f"valid polygons {bank.valid_fraction*100:.1f}%  "
-                      f"switch mismatch p99 {bank.switch_stats.get('p99', float('nan')):.4f}")
+                      f"collision target {bank.polygon_summary.get('collision_target_rate', float('nan'))*100:.1f}%")
 
             model.train()
             perm = torch.randperm(n_train, device=device)
@@ -533,9 +523,7 @@ def main(argv=None) -> int:
                         sel_idx = idx[sel][ok]
                         t_sel = t[sel][ok]
                         noise_sel = noise[sel][ok]
-                        tgt, _ = _post_targets(
-                            x0n_train[sel_idx], sel_idx, t_sel, bank_t, scaler, diffusion, t_trigger
-                        )
+                        tgt = _post_clean_target(x0n_train[sel_idx])
                         xt = diffusion.q_sample(tgt, t_sel, noise_sel)
                         cond = bank_t.gather(sel_idx)
                         eps = model(
@@ -647,11 +635,6 @@ def main(argv=None) -> int:
     dump_json(cfg.to_dict(), outdir / "config_resolved.json")
     if bank is not None:
         dump_json(bank.summary(), outdir / "polygon_generation_report.json")
-    dump_json({"switch_mismatch_history": switch_history,
-               "final": bank.switch_stats if bank else {},
-               "note": ("Delta_switch is measured on the Ground-Truth star with the "
-                        "predicted-star lambda_m; section 8.3 warns it need not be <= 5%")},
-              outdir / "switch_mismatch.json")
     print(f"[train] done in {total_s:.1f}s  best val {best_val:.6f} @ epoch {best_epoch}")
     print(f"[train] checkpoints in {outdir}")
     return 0

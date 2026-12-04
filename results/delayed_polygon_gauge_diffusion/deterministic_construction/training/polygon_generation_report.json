@@ -1,0 +1,120 @@
+{
+  "n_samples": 20000,
+  "n_valid": 18378,
+  "valid_fraction": 0.9189,
+  "failure_histogram": {
+    "ok": 18378,
+    "invalid_trigger_star": 1622
+  },
+  "selection": {
+    "source": "ema_teacher_prediction_at_trigger",
+    "ground_truth_used_for_conditions": false,
+    "stop_gradient": true,
+    "epoch": 181,
+    "ema_step": 14220
+  },
+  "polygon": {
+    "n_samples": 20000,
+    "n_trigger_valid": 18378,
+    "trigger_star_valid_rate": 0.9189,
+    "n_valid": 18378,
+    "polygon_valid_rate": 1.0,
+    "failure_rate": 0.0811,
+    "failure_histogram": {
+      "ok": 18378,
+      "invalid_trigger_star": 1622
+    },
+    "construction_numeric_failure": 0,
+    "collision_target": 0.22,
+    "collision_target_rate": 1.0,
+    "attempts_mean": 0.9189,
+    "attempts_max": 1,
+    "collision_ratio": {
+      "count": 18378,
+      "min": 0.21999999983258733,
+      "mean": 0.2200000000000017,
+      "p50": 0.22000000000000175,
+      "max": 0.22000000024814037
+    },
+    "max_gauge": {
+      "count": 18378,
+      "min": 1.1635529536752733,
+      "mean": 1.6572861666607992,
+      "p50": 1.5395502369774756,
+      "max": 3.907118551977457
+    },
+    "lambda_initial": {
+      "count": 18378,
+      "min": 22.10750611983019,
+      "mean": 31.488437166555176,
+      "p50": 29.25145450257203,
+      "max": 74.23525248757167
+    },
+    "area_px2": {
+      "count": 18378,
+      "min": 20.396959129391668,
+      "mean": 309.0987262413209,
+      "p50": 245.4448451122121,
+      "max": 2002.1142174718152
+    },
+    "inradius_px": {
+      "count": 18378,
+      "min": 0.9119643973846301,
+      "mean": 5.6599129240594905,
+      "p50": 5.334608628488129,
+      "max": 17.378449920135708
+    },
+    "n_faces_histogram": {
+      "5": 3057,
+      "6": 3072,
+      "7": 3053,
+      "8": 3050,
+      "9": 2988,
+      "10": 3158
+    },
+    "edge_count_histogram": {
+      "5": 3152,
+      "6": 4631,
+      "7": 5951,
+      "8": 3749,
+      "9": 819,
+      "10": 76
+    },
+    "num_cut_edges_histogram": {
+      "1": 6147,
+      "2": 6176,
+      "3": 6055
+    },
+    "cut_depth_tau": {
+      "count": 18378,
+      "min": 0.14056339521004552,
+      "mean": 0.36383984897604643,
+      "p50": 0.35045964984040817,
+      "max": 0.7440569087687694
+    },
+    "center_offset_ratio": {
+      "count": 18378,
+      "min": 1.1150728526168497e-06,
+      "mean": 0.03981419151818729,
+      "p50": 0.0395289470198825,
+      "max": 0.07999962533845013
+    },
+    "polygon_area_ratio": {
+      "count": 18378,
+      "min": 1.1922531299153534,
+      "mean": 2.542364108027519,
+      "p50": 2.522709723060502,
+      "max": 3.4375468882802864
+    },
+    "excluded_from_polygon_denominator": 1622
+  },
+  "star_feature_residual": {
+    "count": 20000,
+    "min": 0.0035518127957282707,
+    "mean": 0.04337409172750173,
+    "p50": 0.024973980614135027,
+    "p90": 0.08679552402735402,
+    "p99": 0.3140866932182272,
+    "max": 1.4405791196525115
+  }
+}

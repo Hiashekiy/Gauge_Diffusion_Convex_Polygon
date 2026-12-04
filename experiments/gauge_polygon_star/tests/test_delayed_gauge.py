@@ -32,10 +32,6 @@ from experiments.gauge_polygon_star.delayed.star_features import (
     extract_star_features,
     star_vertices_from_features,
 )
-from experiments.gauge_polygon_star.delayed.torch_ops import (
-    progress_u_torch,
-    schedule_lambda_torch,
-)
 from experiments.gauge_polygon_star.diffusion.gaussian_diffusion import GaussianDiffusion
 from experiments.gauge_polygon_star.diffusion.ddim import ddim_timesteps
 from experiments.gauge_polygon_star.geometry.polygon import canonicalize_polygon
@@ -197,14 +193,6 @@ def test_progress_and_lambda_match_manual_formula(abar):
     lam_m = 23.0
     expected = np.exp((1.0 - (3 * u**2 - 2 * u**3)) * np.log(lam_m))
     assert lambda_at(t, T_M, lam_m, abar) == pytest.approx(expected)
-
-
-def test_torch_and_numpy_schedules_agree(abar, diffusion):
-    ts = torch.tensor([700, 650, 500, 300, 100, 20, 0])
-    lam_m = torch.full((len(ts),), 31.0)
-    lt = schedule_lambda_torch(progress_u_torch(ts, T_M, diffusion.alphas_cumprod), lam_m).numpy()
-    ln = np.array([lambda_at(int(t), T_M, 31.0, abar) for t in ts])
-    assert np.allclose(lt, ln, atol=1e-6)
 
 
 def test_final_lambda_is_forced_exactly():

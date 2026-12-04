@@ -75,40 +75,53 @@ class PolygonConditionConfig:
 
 @dataclass
 class PolygonGeneratorConfig:
+    """Plan §5.2: deterministic support-distance construction, no rejection sampling.
+
+    ``mu_j ~ U(clearance_fraction * r)`` stands off the non-cut faces, ``K`` (1-3,
+    growing if needed) carries a single ``tau`` cut depth solved by bisection.
+    """
+
     source: str = "predicted_clean_star"
     use_real_obstacles: bool = False
     min_edges: int = 5
     max_edges: int = 10
     min_cut_edges: int = 1
     max_cut_edges: int = 3
+    collision_target: float = 0.22
     collision_ratio_min: float = 0.15
     collision_ratio_max: float = 0.30
-    max_attempts: int = 40
-    deterministic_seed: bool = True
-    center_offset_fraction: float = 0.30
-    center_margin_fraction: float = 0.05
-    cut_depth_fraction: tuple[float, float] = (0.08, 0.45)
-    clearance_fraction: tuple[float, float] = (0.04, 0.60)
-    min_edge_offset_px: float = 0.25
-    min_area_px2: float = 150.0
+    clearance_fraction: tuple[float, float] = (0.05, 0.20)
+    center_offset_fraction: float = 0.08
+    center_margin_fraction: float = 0.02
+    normal_phase_jitter: float = 0.2
     normal_gap_tol: float = 1e-9
-    active_edge_tol_px: float = 1e-6
-    delta_adapt: tuple[float, float] = (0.65, 1.60)
-    #: spike guard.  Section 3.3 requires a bounded, non-empty, non-degenerate
-    #: intersection; a random normal set can still produce a knife-edge spike whose
-    #: Gauge map is numerically nasty, so every polygon vertex must stay within
-    #: ``max_vertex_radius_fraction * r_m`` of the reference point.  (An *inscribed
-    #: radius* floor is deliberately NOT used: reaching the required collision ratio
-    #: needs deep cuts, which legitimately bring one face close to c.)
-    max_vertex_radius_fraction: float = 20.0
+    bisection_iters: int = 40
+    min_offset_rel: float = 1e-5
+    min_radius_px: float = 1e-6
+    spread_ratio_floor: float = 1e-3
+    area_rel_floor: float = 1e-4
+    max_vertex_radius_fraction: float = 50.0
+    deterministic_seed: bool = True
+
+    #: keys of the retired random rejection generator; accepted (ignored) so that
+    #: checkpoints and configs written before plan §5.2 still load.
+    LEGACY_KEYS = (
+        "max_attempts",
+        "delta_adapt",
+        "min_area_px2",
+        "cut_depth_fraction",
+        "active_edge_tol_px",
+    )
 
     @classmethod
     def from_dict(cls, data: dict) -> "PolygonGeneratorConfig":
         cfg = cls()
         for key, value in data.items():
+            if key in cls.LEGACY_KEYS:
+                continue
             if not hasattr(cfg, key):
                 raise KeyError(f"unknown polygon_generator key {key!r}")
-            if key in ("cut_depth_fraction", "clearance_fraction", "delta_adapt"):
+            if key in ("clearance_fraction",):
                 value = tuple(float(v) for v in value)
             setattr(cfg, key, value)
         if cfg.use_real_obstacles:
@@ -120,8 +133,14 @@ class PolygonGeneratorConfig:
             raise ValueError(f"unsupported polygon source {cfg.source!r}")
         if not (0.0 <= cfg.collision_ratio_min < cfg.collision_ratio_max <= 1.0):
             raise ValueError("collision ratio window must satisfy 0 <= min < max <= 1")
+        if not (cfg.collision_ratio_min <= cfg.collision_target <= cfg.collision_ratio_max):
+            raise ValueError("collision_target must lie inside the acceptance window")
         if cfg.max_edges > 10:
             raise ValueError("plan section 1 fixes max_edges = 10")
+        if not (1 <= cfg.min_cut_edges <= cfg.max_cut_edges <= cfg.max_edges):
+            raise ValueError("need 1 <= min_cut_edges <= max_cut_edges <= max_edges")
+        if not (0.0 <= cfg.center_offset_fraction < 1.0):
+            raise ValueError("center_offset_fraction must be in [0, 1)")
         return cfg
 
 
@@ -145,13 +164,19 @@ class StarFeatureConfig:
 
 @dataclass
 class GaugeScheduleConfig:
+    """λ_m = 19 G_m, kept as a *reported diagnostic* of the cut depth.
+
+    Plan §4.4 retires the per-step λ_t schedule from the reverse process: the DDIM
+    state stays in latent space and the Gauge decoder runs exactly once with
+    λ = 1, so nothing here feeds the sampler any more.
+    """
+
     initial_relative_displacement: float = 0.05
     initial_scale_rule: str = "19 * max_gauge"
     interpolation: str = "log_smoothstep"
     final_lambda: float = 1.0
     progress_source: str = "log_snr"
     apply_to: str = "predicted_clean_vertices"
-    feedback_to_ddim: bool = True
 
     @property
     def lambda_multiplier(self) -> float:
@@ -173,6 +198,11 @@ class GaugeScheduleConfig:
             "apply_to",
             "feedback_to_ddim",
         ):
+            if key == "feedback_to_ddim":
+                # retired by plan §4.4: the switch no longer exists anywhere in the
+                # pipeline, so a legacy value is inert.  It is *accepted* here only so
+                # that pre-§5.2 configs (and checkpoints) stay readable.
+                continue
             if key in data:
                 setattr(cfg, key, data[key])
         if cfg.interpolation != "log_smoothstep":

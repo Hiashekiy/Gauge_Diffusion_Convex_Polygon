@@ -165,17 +165,13 @@ def test_null_tokens_are_independent_parameters():
 
 
 # ------------------------------------------------------------------- 11.6
-def test_null_phase_reproduces_the_project_ddim():
-    """With the Gauge feedback switched off the new path is the old DDIM path."""
+def test_latent_path_reproduces_the_project_ddim():
+    """The reverse process is the project's DDIM: no map, no re-derived eps."""
     steps = 20
-    # trigger on the very first sampling step; with the Gauge feedback switched off
-    # every transition must then be bit-identical to the project's DDIM transition
-    cfg = _cfg(999)
+    cfg = _cfg(999)  # trigger on the very first sampling step
     stub = OracleStub()
-    out = sample_delayed_batch(
-        stub, DIFFUSION, SCALER, cfg, n_samples=1, steps=steps, seed=7,
-        gauge_feedback=False, device="cpu",
-    )
+    out = sample_delayed_batch(stub, DIFFUSION, SCALER, cfg, n_samples=1, steps=steps,
+                               seed=7, device="cpu")
 
     gen = torch.Generator().manual_seed(7)
     reference = ddim_sample(
@@ -188,9 +184,11 @@ def test_null_phase_reproduces_the_project_ddim():
         device="cpu",
     )
     expected = SCALER.denorm(reference.reshape(1, 10, 2).numpy())
-    assert np.allclose(out.x_final, expected, atol=2e-5)
-    # with t_m above the whole grid the trigger fires on the first step, and with
-    # the feedback disabled no transition may be altered by it
+    assert np.allclose(out.x0_raw_final, expected, atol=2e-5)
+    # the reported output is exactly one lambda = 1 decode of that prediction
+    hs = out.polygons.hs.subset(np.nonzero(out.valid)[0])
+    assert np.allclose(out.x_final[out.valid],
+                       gauge_map_lambda(out.x0_raw_final[out.valid], hs, 1.0), atol=0.0)
     assert out.phases[0] == 1 and np.all(out.phases[1:-1] == 2) and out.phases[-1] == 3
 
 
@@ -220,26 +218,19 @@ def test_eps_recompute_is_consistent():
 
 
 # --------------------------------------------------------------- 11.7 mini
-def test_end_to_end_gauge_feedback_containment():
+def test_end_to_end_single_decode_containment():
     out = sample_delayed_batch(
         OracleStub(), DIFFUSION, SCALER, _cfg(700), n_samples=4, steps=15, seed=11, device="cpu"
     )
     assert out.valid.all(), out.reasons
     trig = out.trigger_index
-    lam = out.lambdas[:, trig:]
-    assert np.all(lam[:, 0] == out.polygons.lambda_initial)
-    assert np.all(lam[:, -1] == 1.0)
-    assert np.all(np.diff(lam, axis=1) <= 1e-12)
-
-    # every mapped clean prediction respects g < lambda (section 4.2)
-    assert np.all(out.gauge_after[:, trig:] < lam + 1e-6)
-    # ... and the final sample lies strictly inside the original polygon
+    # the raw prediction is *not* constrained while DDIM runs ...
+    assert np.all(out.raw_gauge[:, trig] > 1.0)
+    # ... and only the final, single decode is inside the frozen polygon
     hs = out.polygons.hs
     assert np.all(halfspace_gauge(out.x_final, hs) < 1.0)
     assert np.all(halfspace_violation(out.x_final, hs) == 0.0)
-    # the polygon really cuts the predicted star at the trigger
-    assert np.all(out.gauge_before[:, trig] > 1.0)
-    assert np.all(out.gauge_after[:, trig] < out.gauge_before[:, trig])
+    assert np.all(out.raw_gauge[:, trig:] > 1.0)
 
 
 def test_oracle_records_have_the_reported_shape():
@@ -247,9 +238,10 @@ def test_oracle_records_have_the_reported_shape():
         OracleStub(), DIFFUSION, SCALER, _cfg(700), n_samples=3, steps=12, seed=2, device="cpu"
     )
     n_trans = len(out.phases)
-    assert out.lambdas.shape == (3, n_trans)
-    assert out.gauge_before.shape == (3, n_trans)
-    assert out.violation_after.shape == (3, n_trans)
+    assert out.raw_gauge.shape == (3, n_trans)
+    assert out.raw_violation.shape == (3, n_trans)
+    assert out.decoded_gauge.shape == (3,)
+    assert out.decoded_violation.shape == (3,)
     assert out.x0_history.shape == (3, n_trans, 10, 2)
     summary = out.summary()
     assert summary["n_valid"] == 3
@@ -259,14 +251,3 @@ def test_oracle_records_have_the_reported_shape():
 def test_trigger_out_of_range_raises():
     with pytest.raises(ValueError):
         sample_delayed_batch(OracleStub(), DIFFUSION, SCALER, _cfg(-1), n_samples=1, steps=5)
-
-
-def test_gauge_feedback_flag_controls_the_map():
-    on = sample_delayed_batch(OracleStub(), DIFFUSION, SCALER, _cfg(700), n_samples=1, steps=8,
-                              seed=5, gauge_feedback=True)
-    off = sample_delayed_batch(OracleStub(), DIFFUSION, SCALER, _cfg(700), n_samples=1, steps=8,
-                               seed=5, gauge_feedback=False)
-    assert np.all(on.gauge_after[:, on.trigger_index] < on.gauge_before[:, on.trigger_index])
-    trig = off.trigger_index
-    assert np.allclose(off.gauge_after[:, trig:], off.gauge_before[:, trig:])
-    assert not np.allclose(on.x_final, off.x_final)

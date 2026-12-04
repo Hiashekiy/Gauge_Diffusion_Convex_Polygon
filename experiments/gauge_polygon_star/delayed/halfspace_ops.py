@@ -204,14 +204,10 @@ def segment_inside_length(p1: np.ndarray, p2: np.ndarray, hs: HalfspaceSet) -> t
     """
     a, _ = _points_as_batch(p1, hs)
     b, _ = _points_as_batch(p2, hs)
-    n_batch, n_seg, _ = a.shape
-    m = hs.m_max
-    delta = a - hs.center[:, None, :]  # (B,K,2) relative start
     direc = b - a  # (B,K,2) segment vector
-    normals = np.broadcast_to(hs.normals[:, None, :, :], (n_batch, n_seg, m, 2))
-    u0 = np.einsum("bkmj,bmj->bkm", np.broadcast_to(delta[:, :, None, :], (n_batch, n_seg, m, 2)), hs.normals)
-    u0 = u0 - np.where(hs.mask, hs.d, 0.0)[:, None, :]
-    u1 = np.einsum("bkmj,bmj->bkm", np.broadcast_to(direc[:, :, None, :], (n_batch, n_seg, m, 2)), hs.normals)
+    rel = a - hs.center[:, None, :]  # (B,K,2) relative start
+    u0 = np.einsum("bkj,bmj->bkm", rel, hs.normals) - np.where(hs.mask, hs.d, 0.0)[:, None, :]
+    u1 = np.einsum("bkj,bmj->bkm", direc, hs.normals)
 
     neg = u1 < -PARALLEL_EPS
     pos = u1 > PARALLEL_EPS
@@ -225,5 +221,4 @@ def segment_inside_length(p1: np.ndarray, p2: np.ndarray, hs: HalfspaceSet) -> t
     hi = np.minimum(np.min(np.where(hs.mask[:, None, :], hi_face, np.inf), axis=2), 1.0)
     inside_frac = np.clip(hi - lo, 0.0, 1.0)
     total = np.linalg.norm(direc, axis=2)
-    _ = normals  # shapes documented above
     return total * inside_frac, total

@@ -44,26 +44,28 @@ delayed:
     max_edges: 10
     min_cut_edges: 1
     max_cut_edges: 3
+    # plan §5.2.7: solve C(tau) = 0.22 by bisection, accept C in [0.15, 0.30]
+    collision_target: 0.22
     collision_ratio_min: 0.15
     collision_ratio_max: 0.30
-    max_attempts: 40
+    # §5.2.4 stand-off mu_j ~ U(0.05 r, 0.20 r) on the non-cut faces
+    clearance_fraction: [0.05, 0.20]
+    # §5.2.3 c = c0 + rho r (cos psi, sin psi), rho ~ U(0, 0.08); c0 = mean of p_i
+    center_offset_fraction: 0.08
+    center_margin_fraction: 0.02
+    # §5.2.2 layered normals: phi_j = phi_0 + 2 pi j / m + xi, |xi| <= 0.2 pi / m
+    normal_phase_jitter: 0.2
+    normal_gap_tol: 1.0e-9
+    bisection_iters: 40
+    # §5.2.7 numerical floor: d_min = max(min_offset_rel * r, 1e-12)
+    min_offset_rel: 1.0e-5
+    # §5.2.1 trigger-geometry floors (invalid trigger star, not a polygon failure)
+    min_radius_px: 1.0e-6
+    spread_ratio_floor: 1.0e-3
+    # §5.2.8 scale-normalised area floor: area > area_rel_floor * r^2
+    area_rel_floor: 1.0e-4
+    max_vertex_radius_fraction: 50.0
     deterministic_seed: true
-    # geometry knobs (all fractions of the fitted star outer radius r_m)
-    center_offset_fraction: 0.30        # |c - o_m| <= 0.30 r_m (star hull inradius is 0.809 r_m)
-    center_margin_fraction: 0.05        # c must keep this margin inside the predicted star hull
-    cut_depth_fraction: [0.08, 0.45]
-    clearance_fraction: [0.15, 0.90]    # non-cut faces stand off the star by up to 0.9 r_m
-    min_edge_offset_px: 0.25
-    min_area_px2: 150.0
-    normal_gap_tol: 1.0e-9              # max_j (phi_{j+1} - phi_j) < pi - tol
-    active_edge_tol_px: 1.0e-6
-    delta_adapt: [0.65, 1.60]
-    # spike guard (section 3.3 "有界 / 非退化", relative to the star): a random normal
-    # set can produce a knife-edge spike; every polygon vertex must stay within
-    # 20 r_m of the reference point.  An *inscribed-radius* floor is deliberately not
-    # used: reaching C in [0.15, 0.30] requires deep cuts, which legitimately bring a
-    # face close to c.
-    max_vertex_radius_fraction: 20.0
 
   star_features:
     # a prediction whose pentagram fit residual exceeds this (relative to r) is
@@ -73,6 +75,9 @@ delayed:
     inner_ratio_range: [0.05, 0.90]
 
   gauge_schedule:
+    # lambda_m = 19 G_m is a *reported diagnostic* only: the DDIM loop stays in latent
+    # space and the Gauge decoder runs once with lambda = 1 (plan §4.4), so the
+    # per-step schedule and the old feedback_to_ddim switch are gone.
     initial_relative_displacement: 0.05
     initial_scale_rule: "19 * max_gauge"
     interpolation: log_smoothstep
@@ -80,7 +85,6 @@ delayed:
     final_lambda: 1.0
     progress_source: log_snr
     apply_to: predicted_clean_vertices
-    feedback_to_ddim: true
 
 model:
   data_dim: 20

@@ -1,0 +1,152 @@
+{
+  "construction": {
+    "n_samples": 1000,
+    "n_trigger_valid": 914,
+    "trigger_star_valid_rate": 0.914,
+    "n_valid": 914,
+    "polygon_valid_rate": 1.0,
+    "failure_rate": 0.086,
+    "failure_histogram": {
+      "ok": 914,
+      "invalid_trigger_star": 86
+    },
+    "construction_numeric_failure": 0,
+    "collision_target": 0.22,
+    "collision_target_rate": 1.0,
+    "attempts_mean": 0.914,
+    "attempts_max": 1,
+    "collision_ratio": {
+      "count": 914,
+      "min": 0.21999999999332498,
+      "mean": 0.22000000000000092,
+      "p50": 0.21999999999999936,
+      "max": 0.22000000000372466
+    },
+    "max_gauge": {
+      "count": 914,
+      "min": 1.152806101316886,
+      "mean": 1.6708755827336965,
+      "p50": 1.532472149131951,
+      "max": 3.633890052899041
+    },
+    "lambda_initial": {
+      "count": 914,
+      "min": 21.90331592502083,
+      "mean": 31.746636071940223,
+      "p50": 29.11697083350706,
+      "max": 69.04391100508177
+    },
+    "area_px2": {
+      "count": 914,
+      "min": 25.417623323413675,
+      "mean": 306.14013455130225,
+      "p50": 241.46292702347284,
+      "max": 3013.4252344291535
+    },
+    "inradius_px": {
+      "count": 914,
+      "min": 1.353887433056813,
+      "mean": 5.56205298188254,
+      "p50": 5.334171266033936,
+      "max": 16.81388749867743
+    },
+    "n_faces_histogram": {
+      "5": 176,
+      "6": 168,
+      "7": 143,
+      "8": 143,
+      "9": 133,
+      "10": 151
+    },
+    "edge_count_histogram": {
+      "5": 178,
+      "6": 226,
+      "7": 290,
+      "8": 180,
+      "9": 37,
+      "10": 3
+    },
+    "num_cut_edges_histogram": {
+      "1": 314,
+      "2": 293,
+      "3": 307
+    },
+    "cut_depth_tau": {
+      "count": 914,
+      "min": 0.1325514335345127,
+      "mean": 0.3652921718297291,
+      "p50": 0.34745958758122975,
+      "max": 0.7248128079157978
+    },
+    "center_offset_ratio": {
+      "count": 914,
+      "min": 1.9467059563357578e-05,
+      "mean": 0.04000662795467549,
+      "p50": 0.039497065867578555,
+      "max": 0.07983418000598275
+    },
+    "polygon_area_ratio": {
+      "count": 914,
+      "min": 1.6163581038697377,
+      "mean": 2.5330934475283153,
+      "p50": 2.5124096940064513,
+      "max": 3.3342526828414907
+    },
+    "excluded_from_polygon_denominator": 86
+  },
+  "trigger_star_valid_rate": 0.914,
+  "polygon_valid_rate": 1.0,
+  "collision_target_rate": 1.0,
+  "construction_numeric_failure": 0,
+  "failure_histogram": {
+    "ok": 914,
+    "invalid_trigger_star": 86
+  },
+  "collision_ratio": {
+    "count": 914,
+    "n_nonfinite": 0,
+    "min": 0.21999999999332498,
+    "mean": 0.22000000000000092,
+    "p50": 0.21999999999999936,
+    "p90": 0.22000000000037562,
+    "p99": 0.22000000000125505,
+    "max": 0.22000000000372466,
+    "std": 4.750019996673315e-13
+  },
+  "max_gauge": {
+    "count": 914,
+    "n_nonfinite": 0,
+    "min": 1.152806101316886,
+    "mean": 1.6708755827336965,
+    "p50": 1.532472149131951,
+    "p90": 2.3737935320413466,
+    "p99": 3.2572382390604946,
+    "max": 3.633890052899041,
+    "std": 0.47321337153992193
+  },
+  "lambda_initial_diagnostic": {
+    "count": 914,
+    "n_nonfinite": 0,
+    "min": 21.90331592502083,
+    "mean": 31.746636071940223,
+    "p50": 29.11697083350706,
+    "p90": 45.10207710878557,
+    "p99": 61.88752654214939,
+    "max": 69.04391100508177,
+    "std": 8.991054059258515
+  },
+  "decoded_max_gauge": {
+    "count": 914,
+    "n_nonfinite": 0,
+    "min": 0.6593258554983854,
+    "mean": 0.7999302882712543,
+    "p50": 0.7978102203887094,
+    "p90": 0.8715603645218014,
+    "p99": 0.9133539559228567,
+    "max": 0.943854618190794,
+    "std": 0.05363604033726409
+  },
+  "numeric_anomalies": 1720,
+  "source": "predicted_clean_star (no map, no obstacle data, no ground truth)",
+  "note": "a trigger-star failure is not a polygon-construction failure; the polygon denominator is the number of valid trigger stars only"
+}

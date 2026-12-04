@@ -14,6 +14,11 @@
 - `results/delayed_polygon_gauge_diffusion/` —— **延迟多边形条件 Gauge 扩散**（实施方案 v1.0）：
   前期无条件的 Null 前缀 → t_m 用自身预测构造并冻结的凸多边形 → λ 从 19·G_m 收缩到 1 的
   逐步 Gauge 反馈，见 `results/delayed_polygon_gauge_diffusion/REPORT.md`
+- `results/delayed_polygon_gauge_diffusion/deterministic_construction/` —— **同一实验的修订版**
+  （多边形确定性构造 + 单次最终解码）：训练目标改回原始 `Z0`、DDIM 纯潜空间运行、末尾只做一次
+  `D_{P_m}`（λ=1）；多边形由支撑距离 + 单调切入深度二分构造，不再随机重试，见该目录 `REPORT.md`、
+  `polygon_generation/old_failure_replay.json`（旧版 148 个失败样本逐样本重放）与
+  `figures/predictions_grid.png`（逐步预测观察图）
 
 生成方式（可重复执行，不会重复生成同名目录）：
 
@@ -23,6 +28,8 @@ python -m experiments.gauge_polygon_star.evaluation.export_results   # -> result
 python -m experiments.gauge_polygon_star.repair.export               # -> results/repair/
 python -m experiments.gauge_polygon_star.uncond.export               # -> results/ablation_unconditional/
 python -m experiments.gauge_polygon_star.delayed.export              # -> results/delayed_polygon_gauge_diffusion/
+python -m experiments.gauge_polygon_star.delayed.export `
+  --run training/<run> --eval eval_<tag>                             # -> .../deterministic_construction/
 ```
 
 `index.json` 记录每个导出文件的**原始路径 + SHA256 + 字节数**，以及导出时的 git SHA 与 Python 环境，

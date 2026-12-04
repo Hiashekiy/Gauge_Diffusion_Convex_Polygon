@@ -1,0 +1,92 @@
+method: delayed_polygon_gauge
+diffusion:
+  num_timesteps: 1000
+  schedule: cosine
+  cosine_s: 0.008
+  abar_min: 0.001
+  ddim_steps: 50
+  ddim_eta: 0.0
+delayed_polygon_condition:
+  trigger_timestep: 700
+  star_condition:
+    fields:
+    - center
+    - orientation_sin_cos
+    - scale
+    null_token: true
+    hidden: 128
+    out_dim: 128
+  polygon_condition:
+    null_token: true
+    max_edges: 10
+    edge_features:
+    - normal_x
+    - normal_y
+    - offset
+    include_reference_point: true
+    freeze_after_trigger: true
+    edge_hidden: 128
+    out_dim: 128
+  polygon_generator:
+    source: predicted_clean_star
+    use_real_obstacles: false
+    min_edges: 5
+    max_edges: 10
+    min_cut_edges: 1
+    max_cut_edges: 3
+    collision_target: 0.22
+    collision_ratio_min: 0.15
+    collision_ratio_max: 0.3
+    clearance_fraction:
+    - 0.05
+    - 0.2
+    center_offset_fraction: 0.08
+    center_margin_fraction: 0.02
+    normal_phase_jitter: 0.2
+    normal_gap_tol: 1.0e-09
+    bisection_iters: 40
+    min_offset_rel: 1.0e-05
+    min_radius_px: 1.0e-06
+    spread_ratio_floor: 0.001
+    area_rel_floor: 0.0001
+    max_vertex_radius_fraction: 50.0
+    deterministic_seed: true
+  star_features:
+    max_fit_residual: 0.6
+    min_scale_px: 3.0
+    inner_ratio_range:
+    - 0.05
+    - 0.9
+  gauge_schedule:
+    initial_relative_displacement: 0.05
+    initial_scale_rule: 19 * max_gauge
+    interpolation: log_smoothstep
+    final_lambda: 1.0
+    progress_source: log_snr
+    apply_to: predicted_clean_vertices
+model:
+  data_dim: 20
+  cond_dim: 256
+  hidden: 512
+  n_blocks: 8
+  time_dim: 64
+  dropout: 0.0
+train:
+  batch_size: 256
+  epochs: 600
+  lr: 3.0e-05
+  lr_floor_fraction: 0.05
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  val_every: 2
+  val_samples: 1024
+  early_stop_patience: 80
+  early_stop_min_delta: 1.0e-05
+  ema_decay: 0.999
+  ema_warmup: 200
+  condition_refresh_epochs: 5
+  seeds:
+  - 0
+  init_from_checkpoint: outputs/gauge_polygon_star/runs/raw_s0_20261203_185414/best.pt
+canvas_size: 128.0
+config_path: null

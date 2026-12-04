@@ -69,6 +69,17 @@ python -m experiments.gauge_polygon_star.demo.app --checkpoint auto
 `requirements.txt` 记录实际使用的版本（Python 3.10.19、torch 2.9.1+cu126、RTX 4070）。
 Demo 只用标准库 `tkinter`，无需额外安装。
 
+## 延迟多边形条件 Gauge 扩散（`experiments/gauge_polygon_star/delayed/`）
+
+第二条实验线，独立于上面的主实验：扩散在**未受约束的潜空间**运行，`t_m` 时刻由 Null 条件的
+预测**确定性构造**一个切入五角星的凸多边形并冻结，DDIM 结束后**只解码一次**
+`X_out = D_{P_m}(Z0_hat)`（λ=1），没有投影 / 裁剪 / QP / ALM。
+
+* 代码与命令：[`experiments/gauge_polygon_star/delayed/README.md`](experiments/gauge_polygon_star/delayed/README.md)
+* 最新实验报告（安全性 / 构造可用性 / 生成质量分开统计）：
+  [`outputs/delayed_polygon_gauge_diffusion/eval_test_v2/REPORT.md`](outputs/delayed_polygon_gauge_diffusion/eval_test_v2/REPORT.md)
+* 可核对证据包：`results/delayed_polygon_gauge_diffusion/deterministic_construction/`
+
 ## 约定（阅读代码前必看）
 
 1. 几何计算全部在**画布像素坐标** `[0,128]²`、`float64`；"归一化越界 ≤1e-6" 在代码里显式写成 `px/128`。

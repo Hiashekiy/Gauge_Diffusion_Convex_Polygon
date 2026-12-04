@@ -1,34 +1,36 @@
-"""Random convex polygon generated from the *predicted* clean star (plan section 3).
+"""Deterministic convex polygon built from the *predicted* clean star (plan §5.2).
 
-Nothing here reads a map, an obstacle point cloud, a safe corridor or any search
-result: the only input is the predicted pentagram ``X0_hat^(m)`` (its vertices and
-its fitted features).  The polygon is a synthetic geometric condition.
+Nothing here reads a map, an obstacle cloud, a safe corridor or a search result: the
+only input is the predicted pentagram (its ten contour vertices plus the fitted
+features).  The polygon is a synthetic geometric condition.
 
-Construction (section 3.2), batched over samples:
+Construction (plan §5.2.2 - §5.2.8), batched over samples and *without* random
+rejection sampling:
 
-1. ``m ~ U{5..10}`` normal directions ``phi_j``, sorted, with
-   ``max_j (phi_{j+1} - phi_j) < pi`` (rejection, which also makes the
-   half-space intersection bounded);
-2. reference point ``c = o_m + dc`` with ``|dc| <= f_c r_m`` and verified to sit
-   strictly inside the convex hull of the predicted vertices with a margin;
-3. support values ``h_j = max_i a_j^T (p_i - c)`` over the predicted contour
-   vertices ``p_i``;
-4. 1-3 randomly chosen *cut* faces get ``d_j = h_j - delta_j`` (they cut into the
-   star), the others ``d_j = h_j + mu_j``;
-5. validity (section 3.3): unit normals, angle gap, ``d_j > margin``, non-empty
-   bounded intersection, area/inradius floors, redundant half-spaces removed,
-   ``<= 10`` effective edges, convex vertex order;
-6. collision ratio ``C = Length(Gamma \\ P) / Length(Gamma)`` (section 3.4) by
-   *exact* segment / half-space clipping, required to lie in ``[0.15, 0.30]``;
-   otherwise the cut depth of the *same* proposal is adapted and retried
-   (section 3.4 allows "adjust the cut depth or resample the normals");
-7. ``G_m = max_i g_{P_m}(p_i - c) > 1`` and ``lambda_m = 19 G_m``.
+1. layered normals: ``m ~ U{5..10}`` and
+   ``phi_j = phi_0 + 2 pi j / m + xi_j``, ``|xi_j| <= 0.2 pi / m``, sorted, with the
+   cyclic maximum gap asserted ``< pi`` -- so the half-space intersection is bounded
+   by construction (never by retrying);
+2. reference point ``c = c0 + rho r (cos psi, sin psi)``, ``rho ~ U(0, 0.08)``,
+   ``c0`` the mean of the ten vertices; an offset that leaves the convex hull of the
+   predicted vertices is halved (and finally dropped back to ``c0``), never rejected;
+3. support distances ``h_j = max_i a_j^T (p_i - c) > 0``;
+4. a *containing* polygon first: ``d_j^(0) = h_j + mu_j``, ``mu_j ~ U(0.05r, 0.20r)``;
+5. cut faces ``j in K`` share one scalar: ``d_j(tau) = (1 - tau) h_j``, the others
+   keep ``h_j + mu_j``; every ``d_j > 0`` for ``tau < 1``;
+6. the collision ratio ``C(tau) = Length(Gamma \\ P(tau)) / Length(Gamma)`` is
+   evaluated by exact segment / half-space interval clipping (no vertex counting);
+7. ``C`` is monotone non-decreasing in ``tau``, so ``C = 0.22`` is found by bisection
+   on ``[0, tau_max]`` with ``tau_max = 1 - d_min / min_{j in K} h_j`` (keeps
+   ``d_j >= d_min > 0``); if 1-3 cut faces cannot reach the target, one more face is
+   cut into -- the same polygon, never a fresh random one;
+8. the polygon vertices are recovered in float64 from the half-spaces and every
+   validity condition of plan §2.5 is verified: finite, ``d_j > 0``, cyclic normal gap
+   ``< pi``, ``>= 3`` distinct vertices, area above a *scale-normalised* floor,
+   vertices inside every half-space, ``c`` strictly inside, ``C in [0.15, 0.30]``.
 
-Dropping a redundant half-space provably leaves the intersection ``P`` -- hence
-``C``, ``G_m`` and the Gauge function -- unchanged (if face ``j`` is implied then
-``a_j^T v / d_j <= max_{k != j} a_k^T v / d_k`` for every ``v`` by homogeneity).
-``C`` and ``G_m`` are therefore evaluated on the full face set, so the expensive
-polygon reconstruction only runs for rows that already satisfy the cheap checks.
+A failure is always a specific, reportable numerical condition -- there is no
+"random generator gave up" label and no Ground-Truth fallback.
 """
 
 from __future__ import annotations
@@ -36,7 +38,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.spatial import ConvexHull
 
 from .config import GaugeScheduleConfig, PolygonGeneratorConfig
 from .gauge_schedule import lambda_initial
@@ -45,21 +46,43 @@ from .star_features import StarFeatures
 
 FAIL_LABELS = (
     "ok",
-    "degenerate_star",
-    "degenerate_star_hull",
+    "invalid_trigger_star",
+    "degenerate_star_geometry",
     "normal_gap",
     "center_outside_hull",
     "nonpositive_offset",
+    "non_finite",
     "empty_intersection",
     "degenerate_polygon",
-    "collision_too_small",
-    "collision_too_large",
-    "gauge_not_exceeded",
-    "non_finite",
-    "max_attempts_exceeded",
+    "collision_unreachable",
+    "collision_out_of_window",
 )
-FAIL_OK, F_STAR, F_HULL, F_GAP, F_CENTRE, F_OFFSET = 0, 1, 2, 3, 4, 5
-F_EMPTY, F_DEGEN, F_C_LOW, F_C_HIGH, F_GAUGE, F_NAN, F_MAXATT = 6, 7, 8, 9, 10, 11, 12
+(
+    FAIL_OK,
+    F_STAR,
+    F_STAR_GEOM,
+    F_GAP,
+    F_CENTRE,
+    F_OFFSET,
+    F_NAN,
+    F_EMPTY,
+    F_DEGEN,
+    F_UNREACH,
+    F_WINDOW,
+) = range(len(FAIL_LABELS))
+
+#: labels that mean "the numerical construction itself failed" (plan §5.2.9)
+NUMERIC_FAILURE_LABELS = (
+    "degenerate_star_geometry",
+    "normal_gap",
+    "center_outside_hull",
+    "nonpositive_offset",
+    "non_finite",
+    "empty_intersection",
+    "degenerate_polygon",
+    "collision_unreachable",
+    "collision_out_of_window",
+)
 
 
 @dataclass
@@ -68,18 +91,24 @@ class PolygonBatch:
 
     hs: HalfspaceSet  # active faces only, padded to max_edges
     collision_ratio: np.ndarray  # (B,)
-    max_gauge: np.ndarray  # (B,)
-    lambda_initial: np.ndarray  # (B,)
+    max_gauge: np.ndarray  # (B,)  G_m = max_i g_P(p_i - c)
+    lambda_initial: np.ndarray  # (B,)  19 G_m -- reported diagnostic only
     area: np.ndarray  # (B,)
     inradius: np.ndarray  # (B,)  min_j d_j (inscribed radius around c)
     n_vertices: np.ndarray  # (B,)
-    edge_count: np.ndarray  # (B,)  effective edges after redundancy removal
-    cut_mask: np.ndarray  # (B, M) active faces that cut into the star
-    attempts: np.ndarray  # (B,)
+    edge_count: np.ndarray  # (B,)  non-redundant faces of the intersection
+    cut_mask: np.ndarray  # (B, M) faces that cut into the star
+    attempts: np.ndarray  # (B,)  cut-face blocks tried (1 = the initial 1-3 faces)
     valid: np.ndarray  # (B,)
     failure: np.ndarray  # (B,) int label, see FAIL_LABELS
     vertices: list[np.ndarray] = field(default_factory=list)
-    n_faces: np.ndarray | None = None  # (B,) drawn face count m before redundancy removal
+    n_faces: np.ndarray | None = None  # (B,) drawn face count m
+    trigger_valid: np.ndarray | None = None  # (B,) trigger star passed the geometry check
+    cut_depth_tau: np.ndarray | None = None  # (B,) solved cut depth in (0, 1)
+    center_offset_ratio: np.ndarray | None = None  # (B,) |c - c0| / r
+    area_ratio: np.ndarray | None = None  # (B,) area / r^2
+    scale: np.ndarray | None = None  # (B,) outer radius r of the predicted star
+    collision_target: float = 0.22  # C* the solver aims for
 
     def __len__(self) -> int:
         return int(self.valid.shape[0])
@@ -94,6 +123,10 @@ class PolygonBatch:
 
     def subset(self, idx: np.ndarray) -> "PolygonBatch":
         idx = np.asarray(idx)
+
+        def _take(x):
+            return None if x is None else x[idx]
+
         return PolygonBatch(
             hs=self.hs.subset(idx),
             collision_ratio=self.collision_ratio[idx],
@@ -108,16 +141,34 @@ class PolygonBatch:
             valid=self.valid[idx],
             failure=self.failure[idx],
             vertices=[self.vertices[i] for i in idx.tolist()],
-            n_faces=None if self.n_faces is None else self.n_faces[idx],
+            n_faces=_take(self.n_faces),
+            trigger_valid=_take(self.trigger_valid),
+            cut_depth_tau=_take(self.cut_depth_tau),
+            center_offset_ratio=_take(self.center_offset_ratio),
+            area_ratio=_take(self.area_ratio),
+            scale=_take(self.scale),
+            collision_target=self.collision_target,
         )
 
     def summary(self) -> dict:
         ok = self.valid
+        trig = self.trigger_valid if self.trigger_valid is not None else np.ones_like(ok)
+        hist = self.failure_histogram()
+        n_numeric = int(sum(hist.get(k, 0) for k in NUMERIC_FAILURE_LABELS))
+        n_trig = int(trig.sum())
+        c = self.collision_ratio[ok]
+        target = float(self.collision_target)
         return {
             "n_samples": int(len(self)),
+            "n_trigger_valid": n_trig,
+            "trigger_star_valid_rate": float(n_trig / len(self)) if len(self) else 0.0,
             "n_valid": int(ok.sum()),
+            "polygon_valid_rate": float(ok.sum() / n_trig) if n_trig else 0.0,
             "failure_rate": self.failure_rate,
-            "failure_histogram": self.failure_histogram(),
+            "failure_histogram": hist,
+            "construction_numeric_failure": n_numeric,
+            "collision_target": target,
+            "collision_target_rate": float(np.mean((c >= 0.15) & (c <= 0.30))) if c.size else 0.0,
             "attempts_mean": float(self.attempts.mean()) if len(self) else 0.0,
             "attempts_max": int(self.attempts.max()) if len(self) else 0,
             "collision_ratio": _stats(self.collision_ratio[ok]),
@@ -127,7 +178,11 @@ class PolygonBatch:
             "inradius_px": _stats(self.inradius[ok]),
             "n_faces_histogram": _hist(self.n_faces[ok]) if self.n_faces is not None else {},
             "edge_count_histogram": _hist(self.edge_count[ok]),
-            "cut_faces_histogram": _hist(self.cut_mask[ok].sum(axis=1)),
+            "num_cut_edges_histogram": _hist(self.cut_mask[ok].sum(axis=1)),
+            "cut_depth_tau": _stats(self.cut_depth_tau[ok]) if self.cut_depth_tau is not None else {},
+            "center_offset_ratio": _stats(self.center_offset_ratio[ok]) if self.center_offset_ratio is not None else {},
+            "polygon_area_ratio": _stats(self.area_ratio[ok]) if self.area_ratio is not None else {},
+            "excluded_from_polygon_denominator": int(len(self) - n_trig),
         }
 
 
@@ -152,63 +207,90 @@ def _hist(x: np.ndarray) -> dict[str, int]:
 
 
 # --------------------------------------------------------------------------
-def _hull_check(points: np.ndarray, probe: np.ndarray, margin: float) -> int:
-    """0 = ok, else the failure label for "c is not strictly inside the hull"."""
-    try:
-        hull = ConvexHull(points)
-    except Exception:
-        return F_HULL
-    eq = hull.equations  # [A_x, A_y, b] with A^T x + b <= 0 inside
-    slack = -(eq[:, :2] @ probe + eq[:, 2])
-    return FAIL_OK if float(slack.min()) >= margin else F_CENTRE
+def _star_hull_slack(points: np.ndarray, probe: np.ndarray) -> np.ndarray:
+    """Signed distance of ``probe`` inside the pentagon of the outer tips, (B,).
+
+    ``points`` is ``(B, 10, 2)`` in contour order and the even indices are the outer
+    tips, so ``points[:, ::2]`` is a convex pentagon *contained in* the convex hull of
+    all ten vertices: a positive slack there proves ``probe`` is strictly inside the
+    full hull (plan §5.2.3).  Cheaper than a per-row ``ConvexHull`` and conservative.
+    """
+    pent = np.asarray(points)[:, ::2]
+    edge = np.roll(pent, -1, axis=1) - pent
+    rel = np.asarray(probe)[:, None, :] - pent
+    cross = edge[..., 0] * rel[..., 1] - edge[..., 1] * rel[..., 0]
+    orient = np.sign(cross.sum(axis=1, keepdims=True))
+    orient = np.where(orient == 0.0, 1.0, orient)
+    return (orient * cross).min(axis=1)
 
 
-def _pairwise_vertices(normals: np.ndarray, d: np.ndarray, mask: np.ndarray):
-    """Intersections of all face pairs, (B, P, 2) relative to c, plus a pair mask."""
+def _spread_ratio(points: np.ndarray) -> np.ndarray:
+    """``sqrt(lambda_min / lambda_max)`` of the vertex covariance, (B,).
+
+    Zero for collinear / collapsed vertex sets (plan §5.2.1 "顶点不全部共线").
+    """
+    rel = np.asarray(points) - np.asarray(points).mean(axis=1, keepdims=True)
+    n = rel.shape[1]
+    cxx = np.einsum("bi,bi->b", rel[..., 0], rel[..., 0]) / n
+    cyy = np.einsum("bi,bi->b", rel[..., 1], rel[..., 1]) / n
+    cxy = np.einsum("bi,bi->b", rel[..., 0], rel[..., 1]) / n
+    tr = cxx + cyy
+    det = cxx * cyy - cxy * cxy
+    disc = np.sqrt(np.maximum(0.25 * tr * tr - det, 0.0))
+    lmax = 0.5 * tr + disc
+    lmin = 0.5 * tr - disc
+    return np.sqrt(np.maximum(lmin, 0.0) / np.maximum(lmax, 1e-300))
+
+
+def _reconstruct(normals: np.ndarray, d: np.ndarray, mask: np.ndarray, center: np.ndarray,
+                 tol: np.ndarray):
+    """Recover the half-space intersection in float64 (plan §5.2.8).
+
+    Returns ``(area, n_vertices, vertices, feasible, active_faces, max_radius)`` where
+    ``vertices`` holds all candidate intersections ordered by polar angle around
+    ``center`` and ``feasible`` flags the prefix that is actually on the boundary.
+    """
     _b, m, _ = normals.shape
     i, j = np.triu_indices(m, 1)
     aj, ak = normals[:, i, :], normals[:, j, :]
     dj, dk = d[:, i], d[:, j]
     det = aj[:, :, 0] * ak[:, :, 1] - aj[:, :, 1] * ak[:, :, 0]
-    ok = mask[:, i] & mask[:, j] & (np.abs(det) > 1e-10)
+    ok = mask[:, i] & mask[:, j] & (np.abs(det) > 1e-12)
     safe = np.where(ok, det, 1.0)
     vx = (ak[:, :, 1] * dj - aj[:, :, 1] * dk) / safe
     vy = (-ak[:, :, 0] * dj + aj[:, :, 0] * dk) / safe
-    return np.stack([vx, vy], axis=-1), ok
+    pts = np.stack([vx, vy], axis=-1)  # relative to the reference point
+
+    slack = d[:, None, :] - np.einsum("bpj,bmj->bpm", pts, normals)
+    feasible = ok & np.all(np.isfinite(pts), axis=2)
+    feasible &= np.where(mask[:, None, :], slack >= -tol[:, None, None], True).all(axis=2)
+
+    ang = np.arctan2(pts[..., 1], pts[..., 0])
+    order = np.argsort(np.where(feasible, ang, np.inf), axis=1)
+    pts_sorted = np.take_along_axis(pts, order[..., None], axis=1)
+    feas_sorted = np.take_along_axis(feasible, order, axis=1)
+    n_vert = feas_sorted.sum(axis=1)
+
+    k = pts.shape[1]
+    ar = np.arange(k)[None, :]
+    nxt = np.where(ar + 1 < n_vert[:, None], ar + 1, 0)
+    nxt = np.clip(nxt, 0, k - 1)
+    p2 = np.take_along_axis(pts_sorted, nxt[..., None], axis=1)
+    cross = pts_sorted[..., 0] * p2[..., 1] - pts_sorted[..., 1] * p2[..., 0]
+    keep = feas_sorted & (ar < n_vert[:, None])
+    area = 0.5 * np.abs(np.where(keep, cross, 0.0).sum(axis=1))
+
+    slack_sorted = d[:, None, :] - np.einsum(
+        "bpj,bmj->bpm", np.where(feas_sorted[..., None], pts_sorted, 0.0), normals
+    )
+    min_slack = np.where(feas_sorted[:, :, None], slack_sorted, np.inf).min(axis=1)
+    active = mask & (min_slack <= tol[:, None])
+    radius = np.linalg.norm(pts_sorted, axis=2)
+    max_radius = np.where(feas_sorted, radius, 0.0).max(axis=1)
+    return area, n_vert, pts_sorted + center[:, None, :], feas_sorted, active, max_radius
 
 
-def _batch_geometry(normals: np.ndarray, d: np.ndarray, mask: np.ndarray, coord_tol: np.ndarray):
-    """Reconstruct the half-space intersections of a batch (active faces, area)."""
-    with np.errstate(invalid="ignore", divide="ignore"):
-        pts, pair_ok = _pairwise_vertices(normals, d, mask)
-        slack = d[:, None, :] - np.einsum("bpj,bmj->bpm", pts, normals)
-        feasible = pair_ok & np.where(mask[:, None, :], slack >= -coord_tol[:, None, None], True).all(axis=2)
-        feasible &= np.all(np.isfinite(pts), axis=2)
-
-        ang = np.arctan2(pts[..., 1], pts[..., 0])
-        order = np.argsort(np.where(feasible, ang, np.inf), axis=1)
-        pts_sorted = np.take_along_axis(pts, order[..., None], axis=1)
-        feas_sorted = np.take_along_axis(feasible, order, axis=1)
-        n_vert = feas_sorted.sum(axis=1)
-
-        k = pts.shape[1]
-        ar = np.arange(k)[None, :]
-        nxt = np.clip(np.where(ar + 1 < n_vert[:, None], ar + 1, 0), 0, k - 1)
-        p2 = np.take_along_axis(pts_sorted, nxt[..., None], axis=1)
-        cross = pts_sorted[..., 0] * p2[..., 1] - pts_sorted[..., 1] * p2[..., 0]
-        keep = feas_sorted & (ar < n_vert[:, None])
-        area = 0.5 * np.abs(np.where(keep, cross, 0.0).sum(axis=1))
-
-        slack_sorted = d[:, None, :] - np.einsum(
-            "bpj,bmj->bpm", np.where(feas_sorted[..., None], pts_sorted, 0.0), normals
-        )
-        min_slack = np.where(feas_sorted[:, :, None], slack_sorted, np.inf).min(axis=1)
-        active = mask & (min_slack <= coord_tol[:, None])
-        d_active = np.where(active, d, np.inf)
-        min_d = np.where(active.any(axis=1), d_active.min(axis=1), -np.inf)
-    return area, n_vert, active, min_d, pts_sorted, feas_sorted
-
-
+# --------------------------------------------------------------------------
 def generate_polygons(
     star_vertices: np.ndarray,
     features: StarFeatures,
@@ -216,7 +298,7 @@ def generate_polygons(
     cfg: PolygonGeneratorConfig | None = None,
     schedule_cfg: GaugeScheduleConfig | None = None,
 ) -> PolygonBatch:
-    """Construct one random convex polygon per predicted star (batched)."""
+    """Construct one convex polygon per predicted star (batched, deterministic)."""
     cfg = cfg or PolygonGeneratorConfig()
     schedule_cfg = schedule_cfg or GaugeScheduleConfig()
     if not cfg.deterministic_seed:  # pragma: no cover - reproducibility escape hatch
@@ -229,8 +311,8 @@ def generate_polygons(
 
     n_total = v_all.shape[0]
     m_max = int(cfg.max_edges)
+    target = float(cfg.collision_target)
     lo_c, hi_c = float(cfg.collision_ratio_min), float(cfg.collision_ratio_max)
-    adapt_lo, adapt_hi = cfg.delta_adapt
 
     normals_out = np.zeros((n_total, m_max, 2))
     d_out = np.zeros((n_total, m_max))
@@ -242,6 +324,9 @@ def generate_polygons(
     lam_out = np.full(n_total, np.nan)
     area_out = np.full(n_total, np.nan)
     inrad_out = np.full(n_total, np.nan)
+    tau_out = np.full(n_total, np.nan)
+    offset_ratio = np.full(n_total, np.nan)
+    area_ratio = np.full(n_total, np.nan)
     nvert_out = np.zeros(n_total, dtype=np.int64)
     ec_out = np.zeros(n_total, dtype=np.int64)
     attempts = np.zeros(n_total, dtype=np.int64)
@@ -250,136 +335,208 @@ def generate_polygons(
     valid = np.zeros(n_total, dtype=bool)
     vertices_out: list[np.ndarray] = [np.zeros((0, 2)) for _ in range(n_total)]
 
-    star_ok = np.asarray(features.valid, dtype=bool) & np.all(np.isfinite(v_all), axis=(1, 2))
-    pending = star_ok.copy()
-    delta_scale = np.ones(n_total)
+    # ---- trigger-geometry checks (plan §5.2.1): never a polygon failure
+    finite = np.all(np.isfinite(v_all), axis=(1, 2))
+    center0_all = v_all.mean(axis=1)
+    radius_all = np.linalg.norm(v_all - center0_all[:, None, :], axis=2).max(axis=1)
+    spread_all = _spread_ratio(v_all)
+    trigger_valid = np.asarray(features.valid, dtype=bool) & finite
+    star_geom_ok = (
+        finite
+        & (radius_all > cfg.min_radius_px)
+        & (spread_all > cfg.spread_ratio_floor)
+    )
+    failure[~trigger_valid] = F_STAR
+    failure[trigger_valid & ~star_geom_ok] = F_STAR_GEOM
+    pending = np.nonzero(trigger_valid & star_geom_ok)[0]
 
-    for _attempt in range(int(cfg.max_attempts)):
-        rows = np.nonzero(pending)[0]
-        if rows.size == 0:
-            break
-        attempts[rows] += 1
-        n_row = rows.size
-        v = v_all[rows]
-        c0 = features.center[rows]
-        scale = np.maximum(features.scale[rows], 1e-9)
+    if pending.size:
+        n_row = pending.size
+        v = v_all[pending]
+        center0 = center0_all[pending]
+        radius = radius_all[pending]
 
-        # ---- 1. sorted uniform normal directions with max angular gap < pi
+        # ---- §5.2.2 layered normals, bounded by construction
         m = rng.integers(cfg.min_edges, m_max + 1, size=n_row)
-        phi = np.sort(rng.uniform(0.0, 2.0 * np.pi, size=(n_row, m_max)), axis=1)
         col = np.arange(m_max)[None, :]
         edge_mask = col < m[:, None]
-        gaps = np.diff(phi, axis=1)
-        prefix = col[:, : m_max - 1] < (m - 1)[:, None]
-        last_phi = np.take_along_axis(phi, (m - 1)[:, None], axis=1)[:, 0]
-        gap_max = np.maximum(np.where(prefix, gaps, -np.inf).max(axis=1), (phi[:, 0] + 2.0 * np.pi) - last_phi)
-        gap_ok = gap_max < np.pi - cfg.normal_gap_tol
-        normals = np.stack([np.cos(phi), np.sin(phi)], axis=-1)
-
-        # ---- 2. reference point near the predicted star centre
-        rad = rng.uniform(0.0, cfg.center_offset_fraction, size=n_row) * scale
-        ang = rng.uniform(0.0, 2.0 * np.pi, size=n_row)
-        c = c0 + rad[:, None] * np.stack([np.cos(ang), np.sin(ang)], axis=1)
-
-        # ---- 3. support values of the predicted contour vertices
-        # h_j = max_i a_j^T (p_i - c)   (plan section 3.2): reduce over the *vertex*
-        # axis (dim 2 of the (B, M, 10) tensor), not over the face axis.
-        rel = v - c[:, None, :]
-        h_support = np.einsum("bij,bmj->bmi", rel, normals).max(axis=2)
-
-        # ---- 4. cut / clearance offsets
-        n_cut = rng.integers(cfg.min_cut_edges, cfg.max_cut_edges + 1, size=n_row)
-        rank = np.argsort(rng.random((n_row, m_max)), axis=1)
-        cut = np.zeros((n_row, m_max), dtype=bool)
-        np.put_along_axis(cut, rank, col < n_cut[:, None], axis=1)
-        cut &= edge_mask
-        delta = delta_scale[rows][:, None] * scale[:, None] * rng.uniform(
-            cfg.cut_depth_fraction[0], cfg.cut_depth_fraction[1], size=(n_row, m_max)
+        jitter = rng.uniform(-1.0, 1.0, size=(n_row, m_max)) * (
+            cfg.normal_phase_jitter * np.pi / m[:, None]
         )
-        mu = scale[:, None] * rng.uniform(cfg.clearance_fraction[0], cfg.clearance_fraction[1], size=(n_row, m_max))
-        d = np.where(cut, h_support - delta, h_support + mu)
-        gap_ok &= np.isfinite(h_support).all(axis=1)
+        phi = (
+            rng.uniform(0.0, 2.0 * np.pi, size=n_row)[:, None]
+            + 2.0 * np.pi * col / m[:, None]
+            + jitter
+        )
+        # padded columns are pushed to the end by a large *finite* sentinel so the
+        # sorting never produces inf - inf in the gap statistics
+        phi = np.sort(np.where(edge_mask, phi, 1e6), axis=1)
+        gaps = np.diff(phi[:, :m_max], axis=1)
+        last_phi = np.take_along_axis(phi, (m - 1)[:, None], axis=1)[:, 0]
+        wrap_gap = phi[:, 0] + 2.0 * np.pi - last_phi
+        real_gaps = np.where(col[:, : m_max - 1] < (m - 1)[:, None], gaps, -np.inf)
+        gap_max = np.maximum(real_gaps.max(axis=1), wrap_gap)
+        gap_ok = gap_max < np.pi - cfg.normal_gap_tol
+        cos_sin = np.stack([np.cos(np.where(edge_mask, phi, 0.0)),
+                            np.sin(np.where(edge_mask, phi, 0.0))], axis=-1)
+        normals = np.where(edge_mask[..., None], cos_sin, 0.0)
 
-        offset_ok = np.where(edge_mask, d > cfg.min_edge_offset_px, True).all(axis=1)
+        # ---- §5.2.3 reference point: mean, plus a checked small offset
+        rad = rng.uniform(0.0, cfg.center_offset_fraction, size=n_row) * radius
+        ang = rng.uniform(0.0, 2.0 * np.pi, size=n_row)
+        center = center0 + rad[:, None] * np.stack([np.cos(ang), np.sin(ang)], axis=1)
+        margin = cfg.center_margin_fraction * radius
+        for _ in range(6):
+            bad = _star_hull_slack(v, center) < margin
+            if not np.any(bad):
+                break
+            center[bad] = center0[bad] + 0.5 * (center[bad] - center0[bad])
+        center_slack0 = _star_hull_slack(v, center0)
+        center_bad = _star_hull_slack(v, center) < margin
+        center = np.where(center_bad[:, None], center0, center)
+        center_bad &= center_slack0 < 0.0  # c0 itself unusable -> real failure
 
-        # ---- 5. gauge values and collision ratio on the full face set
-        hs_all = HalfspaceSet(normals=normals, d=np.where(edge_mask, d, 0.0), center=c, mask=edge_mask)
-        inside_len, total_len = segment_inside_length(v, np.roll(v, -1, axis=1), hs_all)
-        collision = 1.0 - inside_len.sum(axis=1) / np.maximum(total_len.sum(axis=1), 1e-12)
-        max_gauge = halfspace_gauge(v, hs_all).max(axis=1)
-        finite = np.all(np.isfinite(d), axis=1) & np.isfinite(collision) & np.isfinite(max_gauge)
+        # ---- §5.2.4 support distances and the containing polygon
+        rel = v - center[:, None, :]
+        h = np.einsum("bkj,bmj->bkm", rel, normals).max(axis=1)  # (n_row, m_max)
+        mu = rng.uniform(cfg.clearance_fraction[0], cfg.clearance_fraction[1],
+                         size=(n_row, m_max)) * radius[:, None]
+        base_d = h + mu
+        d_min = np.maximum(cfg.min_offset_rel * radius, 1e-12)
 
-        ok_window = (collision >= lo_c) & (collision <= hi_c)
-        ok_gauge = max_gauge > 1.0
-        cheap_ok = finite & gap_ok & offset_ok & ok_window & ok_gauge
-        shallow = finite & gap_ok & offset_ok & (collision < lo_c)
-        deep = finite & gap_ok & offset_ok & (collision > hi_c)
-        delta_scale[rows[shallow]] = np.clip(delta_scale[rows[shallow]] * adapt_hi, 0.02, 12.0)
-        delta_scale[rows[deep]] = np.clip(delta_scale[rows[deep]] * adapt_lo, 0.02, 12.0)
+        support_bad = np.where(edge_mask, h <= 0.0, False).any(axis=1)
+        base_bad = (~gap_ok) | (~np.isfinite(h).all(axis=1)) | support_bad | center_bad
 
-        # ---- 6. exact geometry only for rows that already look valid
-        sel = np.nonzero(cheap_ok)[0]
-        if sel.size:
-            coord_tol = np.maximum(1e-9, 1e-7 * scale[sel])
-            area, n_vert, active, min_d, pts_sorted, feas_sorted = _batch_geometry(
-                normals[sel], d[sel], edge_mask[sel], coord_tol
+        # priority order of the *real* cut faces (padded columns rank last)
+        prio = np.where(edge_mask, rng.random((n_row, m_max)), np.inf)
+        cut_rank = np.argsort(np.argsort(prio, axis=1), axis=1)
+        # §5.2.5: the initial cut set holds 1-3 faces; extra faces are only added
+        # when those cannot reach the target collision ratio
+        n_cut_init = rng.integers(int(cfg.min_cut_edges), int(cfg.max_cut_edges) + 1,
+                                  size=n_row)
+
+        resolved = np.zeros(n_row, dtype=bool)
+        failed = base_bad.copy()
+        not_finite = ~np.isfinite(h).all(axis=1)
+        failure[pending[not_finite]] = F_NAN
+        failure[pending[~not_finite & ~gap_ok]] = F_GAP
+        failure[pending[~not_finite & gap_ok & center_bad]] = F_CENTRE
+        failure[pending[~not_finite & gap_ok & ~center_bad & support_bad]] = F_OFFSET
+
+        def _collision(tau: np.ndarray, rows: np.ndarray, cut: np.ndarray):
+            """Exact ``C(tau)`` for ``rows`` (plan §5.2.6) plus the offsets used."""
+            d = np.where(cut[rows], (1.0 - tau[:, None]) * h[rows], base_d[rows])
+            hs = HalfspaceSet(normals=normals[rows], d=d, center=center[rows],
+                              mask=edge_mask[rows])
+            inside, total = segment_inside_length(
+                v[rows], np.roll(v[rows], -1, axis=1), hs
             )
-            edge_count = active.sum(axis=1)
-            # spike guard (section 3.3): every vertex within max_vertex_radius_fraction r_m
-            radius = np.linalg.norm(pts_sorted - c[sel][:, None, :], axis=2)
-            max_radius = np.where(feas_sorted, radius, 0.0).max(axis=1)
-            ok_geom = (
-                (n_vert >= 3)
-                & np.isfinite(area)
-                & (area > cfg.min_area_px2)
-                & (edge_count >= 3)
-                & (edge_count <= m_max)
-                & (min_d > cfg.min_edge_offset_px)
-                & (max_radius <= cfg.max_vertex_radius_fraction * scale[sel])
+            return 1.0 - inside.sum(axis=1) / np.maximum(total.sum(axis=1), 1e-12), d
+
+        # ---- §5.2.5 - §5.2.7 monotone cut depth, one extra face at a time
+        for extra in range(0, m_max):
+            todo = np.nonzero(~resolved & ~failed)[0]
+            if todo.size == 0:
+                break
+            attempts[pending[todo]] += 1
+            n_cut = np.minimum(n_cut_init[todo] + extra, m[todo])
+            cut = np.zeros((n_row, m_max), dtype=bool)
+            cut[todo] = (cut_rank[todo] < n_cut[:, None]) & edge_mask[todo]
+
+            h_min_cut = np.where(cut[todo], h[todo], np.inf).min(axis=1)
+            tau_max = 1.0 - d_min[todo] / np.maximum(h_min_cut, 1e-300)
+            reachable = np.isfinite(tau_max) & (tau_max > 0.0)
+            c_hi = np.full(todo.size, -np.inf)
+            if np.any(reachable):
+                idx_r = np.nonzero(reachable)[0]
+                c_hi[idx_r] = _collision(np.clip(tau_max[idx_r], 0.0, 1.0), todo[idx_r],
+                                         cut)[0]
+            feasible = reachable & (c_hi >= target)
+
+            if np.any(feasible):
+                idx_f = np.nonzero(feasible)[0]
+                src_all = todo[idx_f]
+                lo = np.zeros(idx_f.size)
+                hi = tau_max[idx_f]
+                for _ in range(int(cfg.bisection_iters)):
+                    mid = 0.5 * (lo + hi)
+                    c_mid, _ = _collision(mid, src_all, cut)
+                    below = np.nan_to_num(c_mid, nan=-np.inf) < target
+                    lo = np.where(below, mid, lo)
+                    hi = np.where(below, hi, mid)
+                tau = 0.5 * (lo + hi)
+                c_star, d_star = _collision(tau, src_all, cut)
+
+                rows = pending[src_all]
+                ok_len = np.isfinite(c_star) & (c_star >= lo_c) & (c_star <= hi_c)
+                bad_len = ~np.isfinite(c_star)
+                failure[rows[bad_len]] = F_NAN
+                failure[rows[~bad_len & ~ok_len]] = F_WINDOW
+                failed[src_all[~bad_len & ~ok_len]] = True
+                resolved[src_all] = True
+
+                keep = np.nonzero(ok_len)[0]
+                if keep.size:
+                    src_k = src_all[keep]
+                    tol = np.maximum(1e-9, 1e-7 * radius[src_k])
+                    area, n_vert, verts_abs, feas, active, max_radius = _reconstruct(
+                        normals[src_k], d_star[keep], edge_mask[src_k], center[src_k], tol,
+                    )
+                    scene_r = radius[src_k]
+                    geom_ok = (
+                        (n_vert >= 3)
+                        & np.isfinite(area)
+                        & (area > cfg.area_rel_floor * scene_r**2)
+                        & (active.sum(axis=1) >= 3)
+                        & (max_radius <= cfg.max_vertex_radius_fraction * scene_r)
+                    )
+                    for jj in range(keep.size):
+                        g_row = rows[keep[jj]]
+                        src = src_k[jj]
+                        if not geom_ok[jj]:
+                            failure[g_row] = F_EMPTY if n_vert[jj] < 3 else F_DEGEN
+                            failed[src] = True
+                            continue
+                        normals_out[g_row] = normals[src]
+                        d_out[g_row] = d_star[keep[jj]]
+                        center_out[g_row] = center[src]
+                        mask_out[g_row] = edge_mask[src]
+                        cut_out[g_row] = cut[src] & edge_mask[src]
+                        C_out[g_row] = c_star[keep[jj]]
+                        area_out[g_row] = area[jj]
+                        inrad_out[g_row] = float(d_star[keep[jj]][edge_mask[src]].min())
+                        nvert_out[g_row] = int(n_vert[jj])
+                        ec_out[g_row] = int(active[jj].sum())
+                        tau_out[g_row] = tau[keep[jj]]
+                        offset_ratio[g_row] = float(
+                            np.linalg.norm(center[src] - center0[src]) / radius[src]
+                        )
+                        area_ratio[g_row] = float(area[jj] / radius[src] ** 2)
+                        n_faces_out[g_row] = int(m[src])
+                        vertices_out[g_row] = verts_abs[jj][feas[jj]]
+                        failure[g_row] = FAIL_OK
+                        valid[g_row] = True
+
+        # ---- faces never reached the target even with every edge cut
+        stuck = ~resolved & ~failed
+        failure[pending[stuck]] = F_UNREACH
+        for src in np.nonzero(stuck)[0]:
+            row = pending[src]
+            # the containing polygon (tau = 0) is still a valid, bounded polygon:
+            # record its diagnostics so the failure is fully reported.
+            center_out[row] = center[src]
+            n_faces_out[row] = int(m[src])
+            offset_ratio[row] = float(
+                np.linalg.norm(center[src] - center0[src]) / radius[src]
             )
-            for j in range(sel.size):
-                g_row = rows[sel[j]]
-                if not ok_geom[j]:
-                    failure[g_row] = F_EMPTY if n_vert[j] < 3 else F_DEGEN
-                    continue
-                hull_label = _hull_check(v[sel[j]], c[sel[j]], cfg.center_margin_fraction * scale[sel[j]])
-                if hull_label != FAIL_OK:
-                    failure[g_row] = hull_label
-                    continue
-                normals_out[g_row] = normals[sel[j]]
-                d_out[g_row] = np.where(active[j], d[sel[j]], 0.0)
-                center_out[g_row] = c[sel[j]]
-                mask_out[g_row] = active[j]
-                cut_out[g_row] = cut[sel[j]] & active[j]
-                C_out[g_row] = collision[sel[j]]
-                G_out[g_row] = max_gauge[sel[j]]
-                lam_out[g_row] = lambda_initial(float(max_gauge[sel[j]]), schedule_cfg)
-                area_out[g_row] = area[j]
-                inrad_out[g_row] = min_d[j]
-                nvert_out[g_row] = n_vert[j]
-                ec_out[g_row] = int(edge_count[j])
-                n_faces_out[g_row] = int(m[sel[j]])
-                vertices_out[g_row] = pts_sorted[j][feas_sorted[j]] + c[sel[j]]
-                failure[g_row] = FAIL_OK
-                valid[g_row] = True
-                pending[g_row] = False
 
-        # ---- 7. failure bookkeeping + cache the C-window misses
-        loc = np.nonzero(~cheap_ok)[0]
-        if loc.size:
-            fail_now = np.full(loc.size, FAIL_OK, dtype=np.int64)
-            fail_now[~finite[loc]] = F_NAN
-            fail_now[finite[loc] & ~gap_ok[loc]] = F_GAP
-            fail_now[finite[loc] & gap_ok[loc] & ~offset_ok[loc]] = F_OFFSET
-            c_miss = finite[loc] & gap_ok[loc] & offset_ok[loc]
-            fail_now[c_miss & (collision[loc] < lo_c)] = F_C_LOW
-            fail_now[c_miss & (collision[loc] > hi_c)] = F_C_HIGH
-            fail_now[c_miss & ok_window[loc] & ~ok_gauge[loc]] = F_GAUGE
-            rest = rows[loc]
-            failure[rest] = fail_now
-
-    failure[pending] = F_MAXATT
     hs = HalfspaceSet(normals=normals_out, d=d_out, center=center_out, mask=mask_out)
+    if np.any(valid):
+        idx = np.nonzero(valid)[0]
+        g = halfspace_gauge(v_all[idx], hs.subset(idx)).max(axis=1)
+        G_out[idx] = g
+        lam_out[idx] = lambda_initial(g, schedule_cfg)
+
     return PolygonBatch(
         hs=hs,
         collision_ratio=C_out,
@@ -395,6 +552,12 @@ def generate_polygons(
         failure=failure,
         vertices=vertices_out,
         n_faces=n_faces_out,
+        trigger_valid=trigger_valid,
+        cut_depth_tau=tau_out,
+        center_offset_ratio=offset_ratio,
+        area_ratio=area_ratio,
+        scale=radius_all,
+        collision_target=target,
     )
 
 
