@@ -36,8 +36,7 @@ def _read_old_rows(path: Path) -> list[dict]:
 
 
 def _diagnostics(vertices: np.ndarray, features, pb, idx: int) -> dict:
-    from .halfspace_ops import HalfspaceSet
-
+    
     hs = pb.hs.subset(np.array([idx]))
     rel = vertices - hs.center[0]
     support = (rel @ hs.normals[0].T).max(axis=0)
@@ -56,7 +55,8 @@ def _diagnostics(vertices: np.ndarray, features, pb, idx: int) -> dict:
         "center": hs.center[0].tolist(),
         "support_h": support[hs.mask[0]].tolist(),
         "radius_used": float(pb.radius[idx]),
-        "collision_ratio": float(pb.collision_ratio[idx]),
+        "rho_cal": float(pb.rho_cal),
+        "slack_px_max": float(np.max(pb.mu[idx][hs.mask[0]])),
     }
 
 
@@ -66,6 +66,8 @@ def main(argv=None) -> int:
                     help="directory of the previous evaluation run")
     ap.add_argument("--out", default=None)
     ap.add_argument("--seed", type=int, default=20261203)
+    ap.add_argument("--rho-cal", type=float, default=0.0,
+                    help="calibrated margin in pixels (0 = uncalibrated reference)")
     args = ap.parse_args(argv)
 
     old = Path(args.old_eval)
@@ -98,7 +100,8 @@ def main(argv=None) -> int:
             continue
         v = trigger[sel]
         feats = extract_star_features(v)
-        pb = generate_polygons(v, feats, np.random.default_rng(args.seed), cfg)
+        pb = generate_polygons(v, feats, np.random.default_rng(args.seed), cfg,
+                               rho_cal=float(args.rho_cal))
         ok = pb.valid
         entry = {
             "n": int(sel.size),
@@ -106,13 +109,13 @@ def main(argv=None) -> int:
             "recovered_fraction": float(ok.mean()),
             "trigger_star_valid": int(feats.valid.sum()),
             "new_label_counts": pb.failure_histogram(),
-            "collision_ratio": _stats(pb.collision_ratio[ok]),
-            "cut_depth_tau": _stats(pb.cut_depth_tau[ok]),
-            "num_cut_edges": {str(int(k)): int(v2) for k, v2 in
-                              zip(*np.unique(pb.num_cut_edges[ok], return_counts=True))} if ok.any() else {},
-            "collision_target_rate": float(np.mean(
-                (pb.collision_ratio[ok] >= cfg.collision_ratio_min)
-                & (pb.collision_ratio[ok] <= cfg.collision_ratio_max))) if ok.any() else 0.0,
+            "rho_cal": float(pb.rho_cal),
+            "face_count": {str(int(k)): int(v2) for k, v2 in
+                           zip(*np.unique(pb.n_faces[ok], return_counts=True))} if ok.any() else {},
+            "pred_gauge_max": _stats(pb.pred_gauge_max[ok]),
+            "slack_px_max": _stats(np.array([
+                float(np.max(pb.mu[i][pb.hs.mask[i]])) for i in np.nonzero(ok)[0]
+            ])) if ok.any() else {},
         }
         summary["replay"][label] = entry
         for j in np.nonzero(~ok)[0]:

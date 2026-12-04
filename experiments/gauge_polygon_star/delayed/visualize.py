@@ -35,8 +35,9 @@ from matplotlib.animation import FuncAnimation, PillowWriter
 
 from ..diffusion.gaussian_diffusion import GaussianDiffusion
 from ..utils import EXPERIMENT_ROOT, dump_json
+from .calibration import load_calibration
 from .evaluate import load_delayed_checkpoint
-from .halfspace_ops import halfspace_gauge, halfspace_violation
+from .halfspace_ops import halfspace_gauge
 from .sampling import PHASE_LABELS, sample_delayed_batch
 
 OUTPUT_ROOT = EXPERIMENT_ROOT / "outputs" / "delayed_polygon_gauge_diffusion"
@@ -59,6 +60,20 @@ class _Recorder:
     def condition(self, *args, **kwargs):
         return self.inner.condition(*args, **kwargs)
 
+    def forward_post(self, *args, **kwargs):
+        return self.inner.forward_post(*args, **kwargs)
+
+    def eval(self):
+        self.inner.eval()
+        return self
+
+    def train(self, mode: bool = True):
+        self.inner.train(mode)
+        return self
+
+    def parameters(self):
+        return self.inner.parameters()
+
     def __call__(self, x, t, cond_emb):
         self.states.append(x.detach().cpu().numpy().copy())
         return self.inner(x, t, cond_emb)
@@ -73,22 +88,33 @@ class Replay:
 
     @property
     def trig(self) -> int:
-        return int(np.argmax(self.batch.phases >= 1))
+        return int(np.argmax(self.batch.phases[0] >= 1))
 
     @property
     def n_steps(self) -> int:
-        return int(self.batch.phases.size)
+        return int(self.batch.phases.shape[1])
 
 
 def _close(v: np.ndarray) -> np.ndarray:
     return np.vstack([v, v[:1]])
 
 
-def capture(denoiser, diffusion, scaler, cfg, n_samples: int, seed: int, device, steps: int) -> Replay:
+def _calibration_values(path: str | None) -> tuple[float | None, float | None]:
+    """``(rho_cal, sigma_b)`` from the offline calibration file, if given."""
+    if not path:
+        return None, None
+    cal = load_calibration(path)
+    return cal.rho_cal, cal.sigma_b
+
+
+def capture(denoiser, diffusion, scaler, cfg, n_samples: int, seed: int, device, steps: int,
+            rho_cal: float | None = None, sigma_b: float | None = None,
+            n_bridge_steps: int | None = None) -> Replay:
     rec = _Recorder(denoiser)
     out = sample_delayed_batch(
         rec, diffusion, scaler, cfg.delayed, n_samples=n_samples, steps=steps,
         seed=seed, device=device, canvas_size=cfg.canvas_size,
+        rho_cal=rho_cal, sigma_b=sigma_b, n_bridge_steps=n_bridge_steps,
     )
     states = np.stack(rec.states, axis=1)
     return Replay(batch=out, states=states)
@@ -136,9 +162,9 @@ def figure_strip(rp: Replay, scaler, k: int, picks: list[int], path: Path) -> No
     fig, axes = plt.subplots(2, len(picks), figsize=(2.5 * len(picks), 5.9))
     axes = np.atleast_2d(axes)
     for col, step in enumerate(picks):
-        phase = PHASE_LABELS[int(b.phases[step])]
+        phase = PHASE_LABELS[int(b.phases[k, step])]
         raw = b.x0_history[k, step]
-        has_poly = b.phases[step] >= 1
+        has_poly = b.phases[k, step] >= 1
         poly_xy = b.polygons.vertices[k] if has_poly else None
         center = b.polygons.hs.center[k] if has_poly else np.zeros(2)
         gb = b.raw_gauge[k, step]
@@ -178,9 +204,9 @@ def figure_switch(rp: Replay, scaler, k: int, path: Path) -> None:
     view = _view_box(b, k, margin=8.0)
     fig, axes = plt.subplots(2, len(picks), figsize=(3.1 * len(picks), 6.8))
     for col, step in enumerate(picks):
-        phase = PHASE_LABELS[int(b.phases[step])]
+        phase = PHASE_LABELS[int(b.phases[k, step])]
         raw = b.x0_history[k, step]
-        has_poly = b.phases[step] >= 1
+        has_poly = b.phases[k, step] >= 1
         poly_xy = b.polygons.vertices[k] if has_poly else None
         center = b.polygons.hs.center[k] if has_poly else np.zeros(2)
         gb = b.raw_gauge[k, step]
@@ -231,9 +257,9 @@ def figure_final(rp: Replay, scaler, k: int, path: Path) -> None:
     ax.plot(_close(raw_t)[:, 0], _close(raw_t)[:, 1], "-o", ms=3, lw=1.2, color=COL_RAW,
             label="raw Z0_hat at trigger")
     ax.set_title(f"1) trigger (step {trig}, t={int(b.timesteps[trig])})\n"
-                 f"P built from this prediction: C={b.polygons.collision_ratio[k]:.2f}, "
-                 f"tau={b.polygons.cut_depth_tau[k]:.3f}, "
-                 f"{int(b.polygons.num_cut_edges[k])} cut face(s)", fontsize=8)
+                 f"P built from this prediction: {int(b.polygons.n_faces[k])} faces, "
+                 f"rho_cal={float(b.polygons.rho_cal):.2f}, "
+                 f"g_raw={float(b.polygons.pred_gauge_max[k]):.2f}", fontsize=8)
 
     # (2) the final raw prediction: still violates P (that is why the decoder exists)
     ax = axes[1]
@@ -314,7 +340,7 @@ def animation_replay(rp: Replay, scaler, k: int, path: Path, fps: int = 5) -> No
 
     def draw(i):
         ax.clear()
-        has_poly = b.phases[i] >= 1
+        has_poly = b.phases[k, i] >= 1
         ax.set_xlim(0, CANVAS)
         ax.set_ylim(0, CANVAS)
         ax.set_aspect("equal")
@@ -329,7 +355,7 @@ def animation_replay(rp: Replay, scaler, k: int, path: Path, fps: int = 5) -> No
         if i == rp.n_steps - 1 and np.isfinite(b.x_final[k]).all():
             ax.plot(_close(b.x_final[k])[:, 0], _close(b.x_final[k])[:, 1],
                     "-o", ms=3, lw=1.3, color=COL_DEC, label="decoded output")
-        phase = PHASE_LABELS[int(b.phases[i])]
+        phase = PHASE_LABELS[int(b.phases[k, i])]
         g = b.raw_gauge[k, i]
         ax.set_title(f"step {i}/{rp.n_steps - 1}   t={int(b.timesteps[i])}   [{phase}]\n"
                      f"g(raw)={0.0 if not np.isfinite(g) else g:.2f}", fontsize=8,
@@ -347,7 +373,7 @@ def step_records(rp: Replay, scaler, k: int) -> dict:
         rows.append({
             "step": i,
             "timestep": int(b.timesteps[i]),
-            "phase": PHASE_LABELS[int(b.phases[i])],
+            "phase": PHASE_LABELS[int(b.phases[k, i])],
             "raw_gauge": float(b.raw_gauge[k, i]),
             "raw_violation": float(b.raw_violation[k, i]),
             "noisy_z_t": scaler.denorm(rp.states[k, i].reshape(10, 2)).tolist(),
@@ -366,12 +392,14 @@ def step_records(rp: Replay, scaler, k: int) -> dict:
             "center": b.polygons.hs.center[k].tolist(),
             "normals": b.polygons.hs.normals[k][mask].tolist(),
             "d": b.polygons.hs.d[k][mask].tolist(),
-            "collision_ratio": float(b.polygons.collision_ratio[k]),
-            "collision_target": float(b.polygons.collision_target),
+            "rho_cal": float(b.polygons.rho_cal),
             "pred_gauge_max": float(b.polygons.pred_gauge_max[k]),
-            "cut_depth_tau": float(b.polygons.cut_depth_tau[k]),
-            "num_cut_edges": int(b.polygons.num_cut_edges[k]),
+            "n_faces": int(b.polygons.n_faces[k]),
+            "slack_px_max": float(np.max(b.polygons.mu[k][mask])),
             "center_offset_ratio": float(b.polygons.center_offset_ratio[k]),
+            "lambda_m": float(b.lambda_m[k]),
+            "gauge_max_at_trigger": float(b.gauge_max_m[k]),
+            "handoff_roundtrip_px": float(b.handoff_roundtrip[k]),
         },
         "final": {
             "raw_z0": b.x0_raw_final[k].tolist(),
@@ -396,6 +424,8 @@ def main(argv=None) -> int:
     ap.add_argument("--device", default="auto")
     ap.add_argument("--outdir", default=None)
     ap.add_argument("--no-gif", action="store_true")
+    ap.add_argument("--calibration", default=None)
+    ap.add_argument("--bridge-steps", type=int, default=None)
     args = ap.parse_args(argv)
 
     device = torch.device(args.device if args.device != "auto"
@@ -409,8 +439,10 @@ def main(argv=None) -> int:
     ).to(device)
     outdir = Path(args.outdir) if args.outdir else OUTPUT_ROOT / "eval_test" / "visualization"
     outdir.mkdir(parents=True, exist_ok=True)
+    rho_cal, sigma_b = _calibration_values(args.calibration)
 
-    rp = capture(model, diffusion, scaler, cfg, args.n, args.seed, device, args.steps)
+    rp = capture(model, diffusion, scaler, cfg, args.n, args.seed, device, args.steps,
+                 rho_cal=rho_cal, sigma_b=sigma_b, n_bridge_steps=args.bridge_steps)
     picks = np.nonzero(rp.batch.valid)[0][: args.picks].tolist()
     print(f"[viz] valid {int(rp.batch.valid.sum())}/{args.n}; visualising {picks}")
     if not picks:

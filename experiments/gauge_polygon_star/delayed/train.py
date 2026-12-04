@@ -1,18 +1,23 @@
-"""Training of the delayed polygon-conditioned diffusion (plan v3 §3).
+"""Training of the delayed Gauge diffusion (plan v3 §8).
 
-Two stages share one network and one condition builder:
+One shared backbone, two heads (§7):
 
-* ``pre``  — ``t > t_m``: plain DDPM on the raw star, null conditions (``--stage pre``);
-* ``post`` — ``t <= t_m``: the same DDPM objective, but the polygon condition
-  ``(S_m, G_m)`` is present (``--stage post``);
-* ``joint`` — both, mixed by ``t <= t_m`` inside one batch.
+* ``pre``  — physical DDPM noise head on ``t > t_m`` with ``S_t = G_t = Null``;
+  ``L_pre = E || eps - eps_theta(x_t, t, Null, Null) ||^2`` (§3.2).
+* ``bridge`` — Gauge conditional stochastic bridge on ``tau in [0, 1]``:
+  ``z_tau = (1 - tau) z_m + tau z_0^G + sigma_b h(tau) eps_b`` (§6.3),
+  ``v* = z_0^G - z_m + sigma_b pi sin(2 pi tau) eps_b``,
+  ``L_bridge = E || v_theta(z_tau, tau, log lam(tau), S_m, G_m) - v* ||^2``.
+* ``joint`` — ``L = L_pre + omega * L_bridge`` (§8.4).
 
-The regression target is **always the raw vertices** ``X_0`` (normalised by the
-scaler): plan §3.1 forbids replacing it with a Gauge image, and §4.2 forbids any
-Gauge projection inside the diffusion loop.  Consequently the condition bank never
-touches the Ground Truth — ``P_m`` comes from the EMA teacher's trigger-step
-prediction and is frozen for the epoch, and a sample whose polygon cannot be built
-is simply *invalid* (never repaired with GT data).
+Every training sample carries, frozen at the trigger (§8.3):
+
+* ``(S_m, G_m)`` from the EMA teacher's clean prediction ``X0_hat_m`` at ``t_m``;
+* the exact hand-off ``z_m = F^{-1}_{P_m, lam_m}(x_tm)`` with ``lam_m`` from §5.2;
+* the label ``z_0^G = F^{-1}_{P_m, 1}(X_0^gt)`` — **never** ``X_0^gt`` itself (§1.2).
+
+The teacher prediction, the polygon and the resulting conditions are all
+stop-grad: only the heads learn from them.
 """
 
 from __future__ import annotations
@@ -20,9 +25,8 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
-import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -41,642 +45,801 @@ from ..utils import (
     set_seed,
     sha256_file,
 )
-from .config import ExperimentConfig
-from .halfspace_ops import HalfspaceSet
+from .bridge import bridge_state, bridge_velocity
+from .calibration import Calibration, load_calibration
+from .config import ExperimentConfig, make_diffusion
+from .gauge_map import inverse_map
+from .halfspace_ops import HalfspaceSet, halfspace_gauge
+from .handoff import handoff
+from .lambda_schedule import log_lambda_of_tau
 from .model import (
     DelayedDenoiser,
-    audit_backbone_state,
+    load_backbone_from_checkpoint,
     load_model_state,
     polygon_condition_tensors,
 )
-from .polygon_generator import PolygonBatch, generate_polygons
+from .polygon_generator import generate_polygons
 from .star_features import extract_star_features
 
 OUTPUT_ROOT = EXPERIMENT_ROOT / "outputs" / "delayed_polygon_gauge_diffusion"
-STAGES = ("pre", "post", "joint")
+STAGES = ("pre", "bridge", "joint")
 
 
+# ---------------------------------------------------------------- condition bank
 @dataclass
 class ConditionBank:
-    """Frozen polygon conditions for one split (built once per refresh)."""
+    """Per-sample bridge conditions, frozen at the trigger (§8.3)."""
 
-    star_feats: np.ndarray  # (n, 5) network features of the predicted star
-    normals: np.ndarray  # (n, M, 2)
-    d: np.ndarray  # (n, M)
-    center: np.ndarray  # (n, 2) reference point
-    mask: np.ndarray  # (n, M)
-    valid: np.ndarray  # (n,) polygon usable as a condition
-    failure: np.ndarray  # (n,) FAIL_LABELS index
-    residual: np.ndarray  # (n,) star fit residual (px)
-    polygon_summary: dict
+    star_feats: np.ndarray  # (N, 5)   S_m in canvas units
+    normals: np.ndarray  # (N, M, 2)
+    d: np.ndarray  # (N, M)      d_j = h_j + rho_cal r_m + mu_j
+    center: np.ndarray  # (N, 2)
+    mask: np.ndarray  # (N, M) bool
+    valid: np.ndarray  # (N,) bool  usable for the bridge loss
+    trigger_valid: np.ndarray  # (N,) bool
+    failure: np.ndarray  # (N,) int  polygon failure code
+    residual: np.ndarray  # (N,) relative pentagram fit residual
+    lambda_m: np.ndarray  # (N,)
+    gauge_max: np.ndarray  # (N,) G_m = max_i g_{P_m}(x_tm,i - c)
+    roundtrip: np.ndarray  # (N,) |F(z_m) - x_tm|_inf  (px)
+    rel_displacement: np.ndarray  # (N,)
+    z_m: np.ndarray  # (N, D)
+    z0g: np.ndarray  # (N, D)  label F^{-1}_{P_m,1}(X_0^gt)
+    gt_gauge: np.ndarray  # (N,) max_i g_{P_m}(X_0^gt,i - c)
+    polygon_summary: dict = field(default_factory=dict)
     epoch: int = 0
     ema_step: int = 0
 
     @property
     def valid_fraction(self) -> float:
-        return float(self.valid.mean()) if len(self.valid) else 0.0
+        return float(np.mean(self.valid)) if len(self.valid) else 0.0
 
     def summary(self) -> dict:
         out = dict(self.polygon_summary)
-        out["condition_valid"] = int(self.valid.sum())
-        out["condition_valid_rate"] = self.valid_fraction
-        out["epoch"] = int(self.epoch)
-        out["ema_step"] = int(self.ema_step)
+        ok = self.valid
+        out.update(
+            {
+                "condition_valid": int(ok.sum()),
+                "condition_valid_rate": self.valid_fraction,
+                "lambda_m": _stats(self.lambda_m[ok]),
+                "gauge_max_at_trigger": _stats(self.gauge_max[ok]),
+                "handoff_roundtrip_px": _stats(self.roundtrip[ok]),
+                "handoff_rel_displacement": _stats(self.rel_displacement[ok]),
+                "gt_gauge": _stats(self.gt_gauge[ok]),
+                "epoch": int(self.epoch),
+                "ema_step": int(self.ema_step),
+            }
+        )
         return out
+
+
+def _stats(x: np.ndarray) -> dict:
+    x = np.asarray(x, dtype=np.float64)
+    x = x[np.isfinite(x)]
+    if x.size == 0:
+        return {}
+    return {
+        "count": int(x.size),
+        "min": float(np.min(x)),
+        "mean": float(np.mean(x)),
+        "p50": float(np.percentile(x, 50)),
+        "p99": float(np.percentile(x, 99)),
+        "max": float(np.max(x)),
+    }
 
 
 @dataclass
 class BankTensors:
-    """``ConditionBank`` as device tensors."""
+    """Torch view of the bank rows used by a batch."""
 
     star_feats: torch.Tensor
     normals: torch.Tensor
     d: torch.Tensor
     center: torch.Tensor
     mask: torch.Tensor
-    valid: torch.Tensor
+    z_m: torch.Tensor
+    z0g: torch.Tensor
+    lambda_m: torch.Tensor
 
     @classmethod
-    def from_bank(cls, bank: ConditionBank, device: torch.device) -> "BankTensors":
-        def t(x, dtype=torch.float32):
-            return torch.from_numpy(np.ascontiguousarray(x)).to(device=device, dtype=dtype)
+    def from_bank(
+        cls, bank: ConditionBank, device, idx: np.ndarray | None = None
+    ) -> "BankTensors":
+        def take(a):
+            return a if idx is None else a[idx]
 
+        t = lambda a, dtype=torch.float32: torch.as_tensor(np.ascontiguousarray(take(a)), dtype=dtype, device=device)
         return cls(
             star_feats=t(bank.star_feats),
             normals=t(bank.normals),
             d=t(bank.d),
             center=t(bank.center),
             mask=t(bank.mask, torch.bool),
-            valid=t(bank.valid, torch.bool),
+            z_m=t(bank.z_m),
+            z0g=t(bank.z0g),
+            lambda_m=t(bank.lambda_m),
         )
 
-    def gather(self, idx: torch.Tensor) -> dict:
-        return {
-            "star_feats": self.star_feats[idx],
-            "normals": self.normals[idx],
-            "d": self.d[idx],
-            "center": self.center[idx],
-            "mask": self.mask[idx],
-            "valid": self.valid[idx],
-        }
+    @classmethod
+    def empty(cls, m_max: int, dim: int, device) -> "BankTensors":
+        z = lambda *shape, dtype=torch.float32: torch.zeros(shape, dtype=dtype, device=device)
+        return cls(
+            star_feats=z(0, 5),
+            normals=z(0, m_max, 2),
+            d=z(0, m_max),
+            center=z(0, 2),
+            mask=z(0, m_max, dtype=torch.bool),
+            z_m=z(0, dim),
+            z0g=z(0, dim),
+            lambda_m=z(0),
+        )
+
+    def gather(self, idx: torch.Tensor) -> "BankTensors":
+        return BankTensors(
+            star_feats=self.star_feats[idx],
+            normals=self.normals[idx],
+            d=self.d[idx],
+            center=self.center[idx],
+            mask=self.mask[idx],
+            z_m=self.z_m[idx],
+            z0g=self.z0g[idx],
+            lambda_m=self.lambda_m[idx],
+        )
 
 
-@torch.no_grad()
+# ---------------------------------------------------------------- bank building
+def _max_gauge(points_px: np.ndarray, hs: HalfspaceSet) -> np.ndarray:
+    return halfspace_gauge(points_px, hs).max(axis=1)
+
+
 def build_condition_bank(
     teacher: DelayedDenoiser,
-    star_vertices: np.ndarray,
+    star_vertices_px: np.ndarray,
     diffusion: GaussianDiffusion,
     scaler: CoordScaler,
     cfg: ExperimentConfig,
-    seed: int,
-    device: torch.device,
+    *,
+    rho_cal: float,
+    sigma_b: float,
+    seed: int = 0,
+    device="cpu",
     chunk: int = 1024,
     epoch: int = 0,
     ema_step: int = 0,
 ) -> ConditionBank:
-    """Trigger the teacher once at ``t_m`` and build ``P_m`` from its prediction.
+    """Freeze ``(S_m, G_m, z_m, z_0^G)`` for every sample (§8.3)."""
+    dcfg = cfg.delayed
+    t_m = int(dcfg.trigger_timestep)
+    canvas = float(cfg.canvas_size)
+    gen_cfg = dcfg.polygon_generator
+    stars = np.asarray(star_vertices_px, dtype=np.float64)
+    n_all = stars.shape[0]
+    dim = int(cfg.data_dim)
+    m_max = int(gen_cfg.max_edges)
 
-    The Ground Truth is never read here (plan §3.1/§5.3): a sample is valid iff the
-    predicted star is a usable star *and* the polygon construction succeeded.
-    """
-    n = star_vertices.shape[0]
-    m_max = cfg.delayed.polygon_condition.max_edges
-    t_m = int(cfg.delayed.trigger_timestep)
-    canvas = cfg.canvas_size
+    star_feats = np.zeros((n_all, 5))
+    normals = np.zeros((n_all, m_max, 2))
+    d_out = np.zeros((n_all, m_max))
+    center_out = np.zeros((n_all, 2))
+    mask_out = np.zeros((n_all, m_max), dtype=bool)
+    lambda_out = np.zeros(n_all)
+    gauge_out = np.full(n_all, np.nan)
+    round_out = np.full(n_all, np.nan)
+    rel_out = np.full(n_all, np.nan)
+    zm_out = np.zeros((n_all, dim))
+    z0g_out = np.zeros((n_all, dim))
+    gt_gauge_out = np.full(n_all, np.nan)
+    residual_out = np.zeros(n_all)
+    valid = np.zeros(n_all, dtype=bool)
+    trigger_valid = np.zeros(n_all, dtype=bool)
+    failure = np.full(n_all, 1, dtype=np.int64)  # invalid_trigger_star by default
+    summaries: list[dict] = []
+
     teacher.eval()
+    rng = np.random.default_rng([int(seed), int(t_m)])
+    for start in range(0, n_all, chunk):
+        stop = min(start + chunk, n_all)
+        stars_c = stars[start:stop]
+        b = stars_c.shape[0]
+        x0 = torch.as_tensor(
+            scaler.norm(stars_c).reshape(b, -1), dtype=torch.float32, device=device
+        )
+        t = torch.full((b,), t_m, dtype=torch.long, device=device)
+        noise = torch.as_tensor(rng.standard_normal(x0.shape), dtype=torch.float32, device=device)
+        with torch.no_grad():
+            xt = diffusion.q_sample(x0, t, noise)
+            eps_hat = teacher(xt, t, teacher.condition(b))
+            x0_hat = diffusion.predict_x0_from_eps(xt, t, eps_hat)
+        shape = (b, -1, 2)
+        x0_hat_px = scaler.denorm(x0_hat.cpu().numpy().reshape(shape))
 
-    x0n = torch.from_numpy(
-        scaler.norm(star_vertices).reshape(n, cfg.data_dim).astype(np.float32)
-    ).to(device)
-    g = torch.Generator(device=device).manual_seed(int(seed) + 17)
-    rng = np.random.default_rng(int(seed) + 5)
+        feats = extract_star_features(x0_hat_px, cfg.delayed.star_features)
+        polys = generate_polygons(x0_hat_px, feats, rng, gen_cfg, rho_cal=rho_cal)
+        summaries.append(polys.summary())
 
-    star_feats = np.zeros((n, cfg.delayed.star_condition.n_inputs))
-    normals = np.zeros((n, m_max, 2))
-    d = np.zeros((n, m_max))
-    center = np.zeros((n, 2))
-    mask = np.zeros((n, m_max), dtype=bool)
-    valid = np.zeros(n, dtype=bool)
-    trigger_valid = np.zeros(n, dtype=bool)
-    failure = np.zeros(n, dtype=np.int64)
-    residual = np.full(n, np.nan)
-    x_tm_px = np.zeros((n, 10, 2))
-    # diagnostics kept so the batch can be summarised with plan §5.2.9 keys
-    mu = np.zeros((n, m_max))
-    h_pred = np.zeros((n, m_max))
-    radius = np.full(n, np.nan)
-    area = np.full(n, np.nan)
-    inradius = np.full(n, np.nan)
-    edge_count = np.zeros(n, dtype=np.int64)
-    n_faces = np.zeros(n, dtype=np.int64)
-    center_offset = np.full(n, np.nan)
-    area_ratio = np.full(n, np.nan)
-    pred_gauge = np.full(n, np.nan)
-    collision = np.full(n, np.nan)
-    n_cut = np.zeros(n, dtype=np.int64)
-    tau_cut = np.full(n, np.nan)
+        # The polygon is kept in canvas units for the condition encoder (which
+        # divides by ``canvas_size``); the state/bridge geometry lives in the
+        # scaler space, exactly like the sampler, so handoff and the label
+        # inversion must use the rescaled halfspaces.
+        hs_px = polys.hs
+        hs_norm = hs_px.to_normalized(scaler.std, scaler.mean)
+        ho = handoff(
+            xt.cpu().numpy().reshape(b, -1, 2),
+            hs_norm,
+            lam_floor=float(dcfg.lambda_schedule.lambda_floor),
+            delta_lambda=float(dcfg.lambda_schedule.delta_lambda),
+            eps=float(dcfg.lambda_schedule.relative_displacement_eps),
+        )
+        stars_norm = scaler.norm(stars_c)
+        z0g, ok0 = inverse_map(stars_norm, hs_norm, 1.0)
+        g_gt = _max_gauge(stars_norm, hs_norm)
 
-    for start in range(0, n, chunk):
-        sl = slice(start, min(start + chunk, n))
-        b = sl.stop - sl.start
-        noise = torch.randn((b, cfg.data_dim), generator=g, device=device)
-        t = torch.full((b,), t_m, device=device, dtype=torch.long)
-        xt = diffusion.q_sample(x0n[sl], t, noise)
-        eps = teacher(xt, t, teacher.condition(b))
-        x0_hat = diffusion.predict_x0_from_eps(xt, t, eps).detach().cpu().numpy()
-        x0_hat_phys = scaler.denorm(x0_hat.reshape(b, 10, 2))
-        x_tm_px[sl] = scaler.denorm(xt.detach().cpu().numpy().reshape(b, 10, 2))
+        ok = polys.valid & feats.valid & ho.valid & ok0
+        ok &= g_gt <= float(dcfg.calibration.gamma_target)
 
-        feats = extract_star_features(x0_hat_phys, cfg.delayed.star_features)
-        # no fitted-star fallback (plan §5.3): an unusable prediction stays invalid
-        polys = generate_polygons(x0_hat_phys, feats, rng, cfg.delayed.polygon_generator)
-        star_feats[sl] = feats.feature_matrix(canvas)
-        normals[sl] = polys.hs.normals
-        d[sl] = polys.hs.d
-        center[sl] = polys.hs.center
-        mask[sl] = polys.hs.mask
-        residual[sl] = feats.residual
-        failure[sl] = np.where(feats.valid, polys.failure, np.array([1] * b, dtype=np.int64))
-        valid[sl] = feats.valid & polys.valid
-        trigger_valid[sl] = feats.valid & polys.trigger_valid
-        mu[sl] = polys.mu
-        h_pred[sl] = polys.h_pred
-        radius[sl] = polys.radius
-        area[sl] = polys.area
-        inradius[sl] = polys.inradius
-        edge_count[sl] = polys.edge_count
-        n_faces[sl] = polys.n_faces
-        center_offset[sl] = polys.center_offset_ratio
-        area_ratio[sl] = polys.area_ratio
-        pred_gauge[sl] = polys.pred_gauge_max
-        collision[sl] = np.where(polys.valid, polys.collision_ratio, np.nan)
-        n_cut[sl] = polys.num_cut_edges
-        tau_cut[sl] = np.where(polys.valid, polys.cut_depth_tau, np.nan)
+        rows = np.arange(start, stop)
+        star_feats[rows] = feats.feature_matrix(canvas)
+        residual_out[rows] = feats.residual
+        normals[rows] = hs_px.normals
+        d_out[rows] = hs_px.d
+        center_out[rows] = hs_px.center
+        mask_out[rows] = hs_px.mask
+        trigger_valid[rows] = polys.trigger_valid
+        failure[rows] = polys.failure
+        valid[rows] = ok
+        lambda_out[rows] = ho.lam_m
+        gauge_out[rows] = ho.gauge_max
+        round_out[rows] = ho.roundtrip_error
+        rel_out[rows] = ho.rel_displacement
+        zm_out[rows] = ho.z_m.reshape(b, -1)
+        z0g_out[rows] = np.where(ok[:, None, None], z0g, 0.0).reshape(b, -1)
+        gt_gauge_out[rows] = g_gt
 
-    polygon_summary = PolygonBatch(
-        hs=HalfspaceSet(normals=normals, d=d, center=center, mask=mask),
-        valid=valid,
-        failure=failure,
-        trigger_valid=trigger_valid,
-        collision_target=float(cfg.delayed.polygon_generator.collision_target),
-        collision_ratio_min=float(cfg.delayed.polygon_generator.collision_ratio_min),
-        collision_ratio_max=float(cfg.delayed.polygon_generator.collision_ratio_max),
-        mu=mu,
-        h_pred=h_pred,
-        radius=radius,
-        area=area,
-        inradius=inradius,
-        n_vertices=mask.sum(axis=1),
-        edge_count=edge_count,
-        n_faces=n_faces,
-        center_offset_ratio=center_offset,
-        area_ratio=area_ratio,
-        collision_ratio=collision,
-        num_cut_edges=n_cut,
-        cut_depth_tau=tau_cut,
-        pred_gauge_max=pred_gauge,
-    ).summary()
-    polygon_summary["x_tm_px_mean"] = float(np.nanmean(x_tm_px))
-
+    summary = _merge_summaries(summaries)
+    summary["x_tm_px_mean"] = float(np.mean(np.linalg.norm(stars - stars.mean(axis=1, keepdims=True), axis=2)))
+    summary["gamma_target"] = float(dcfg.calibration.gamma_target)
+    summary["sigma_b"] = float(sigma_b)
     return ConditionBank(
         star_feats=star_feats,
         normals=normals,
-        d=d,
-        center=center,
-        mask=mask,
+        d=d_out,
+        center=center_out,
+        mask=mask_out,
         valid=valid,
+        trigger_valid=trigger_valid,
         failure=failure,
-        residual=residual,
-        polygon_summary=polygon_summary,
+        residual=residual_out,
+        lambda_m=lambda_out,
+        gauge_max=gauge_out,
+        roundtrip=round_out,
+        rel_displacement=rel_out,
+        z_m=zm_out,
+        z0g=z0g_out,
+        gt_gauge=gt_gauge_out,
+        polygon_summary=summary,
         epoch=epoch,
         ema_step=ema_step,
     )
 
 
-def _ema_decay(base: float, step: int, warmup: int) -> float:
-    if warmup <= 0:
-        return base
-    return min(base, (1.0 + step) / (warmup + step))
+def _merge_summaries(items: list[dict]) -> dict:
+    """Combine chunk summaries without double counting rates."""
+    if not items:
+        return {}
+    keys_rate = {
+        "trigger_star_valid_rate",
+        "polygon_valid_rate",
+        "pred_containment_rate",
+    }
+    total = {}
+    n = sum(int(it.get("n", 0)) for it in items)
+    acc: dict[str, float] = {}
+    hists: dict[str, dict[str, int]] = {}
+    for it in items:
+        for key, value in it.items():
+            if key in ("n", "rho_cal", "failure_histogram", "n_faces_histogram", "edge_count_histogram"):
+                continue
+            if key in keys_rate:
+                acc[key] = acc.get(key, 0.0) + float(value) * int(it.get("n", 0))
+                continue
+            if isinstance(value, dict):
+                bucket = hists.setdefault(key, {})
+                for k2, v2 in value.items():
+                    bucket[k2] = bucket.get(k2, 0) + int(v2)
+                continue
+            if isinstance(value, (int, float)):
+                acc[key] = acc.get(key, 0.0) + float(value) * int(it.get("n", 0))
+        for key in ("failure_histogram", "n_faces_histogram", "edge_count_histogram"):
+            bucket = hists.setdefault(key, {})
+            for k2, v2 in it.get(key, {}).items():
+                bucket[k2] = bucket.get(k2, 0) + int(v2)
+    total["n"] = n
+    total["rho_cal"] = float(items[0].get("rho_cal", 0.0))
+    for key, value in acc.items():
+        total[key] = value / n if key in keys_rate else value
+    total.update(hists)
+    return total
 
 
-@torch.no_grad()
-def update_ema(ema: DelayedDenoiser, model: DelayedDenoiser, decay: float) -> None:
-    for pe, pm in zip(ema.state_dict().values(), model.state_dict().values()):
-        if pe.dtype.is_floating_point:
-            pe.mul_(decay).add_(pm.detach(), alpha=1.0 - decay)
-        else:
-            pe.copy_(pm)
-
-
+# ----------------------------------------------------------------------- losses
 def loss_pre(
     model: DelayedDenoiser,
     x0n: torch.Tensor,
     diffusion: GaussianDiffusion,
-    t: torch.Tensor,
-    noise: torch.Tensor,
+    t_low: int,
+    generator: torch.Generator | None = None,
 ) -> torch.Tensor:
-    """DDPM objective with null conditions (plan §3.2, ``t > t_m``)."""
-    eps = model(diffusion.q_sample(x0n, t, noise), t, model.condition(x0n.shape[0]))
-    return F.mse_loss(eps, noise)
+    """``L_pre`` on ``t > t_m`` with Null conditions (§3.2)."""
+    n = x0n.shape[0]
+    t = torch.randint(int(t_low) + 1, diffusion.num_timesteps, (n,), device=x0n.device, generator=generator)
+    noise = torch.randn(x0n.shape, device=x0n.device, generator=generator)
+    xt = diffusion.q_sample(x0n, t, noise)
+    cond = model.condition(n)
+    eps_hat = model(xt, t, cond)
+    return F.mse_loss(eps_hat, noise)
 
 
-def loss_post(
+def loss_bridge(
     model: DelayedDenoiser,
-    cond: dict,
-    x0n: torch.Tensor,
-    diffusion: GaussianDiffusion,
-    t: torch.Tensor,
-    noise: torch.Tensor,
+    bank: BankTensors,
+    cond_emb: torch.Tensor,
+    sigma_b: float,
+    canvas: float,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """``L_bridge`` on the Gauge bridge (§6.3)."""
+    n = bank.z_m.shape[0]
+    tau = torch.rand(n, device=bank.z_m.device, generator=generator)
+    eps_b = torch.randn(bank.z_m.shape, device=bank.z_m.device, generator=generator)
+    z_tau = bridge_state(bank.z_m, bank.z0g, tau, sigma_b, eps_b)
+    v_star = bridge_velocity(bank.z_m, bank.z0g, tau, sigma_b, eps_b)
+    log_lam = log_lambda_of_tau(tau, torch.log(bank.lambda_m))
+    v_hat = model.forward_post(z_tau, tau, cond_emb, log_lam)
+    return F.mse_loss(v_hat, v_star)
+
+
+def condition_embedding(
+    model: DelayedDenoiser,
+    bank: BankTensors,
     canvas: float,
 ) -> torch.Tensor:
-    """DDPM objective on the **raw** target with the frozen polygon condition.
-
-    ``x0n`` and ``cond`` are aligned rows of one batch; the target is ``X_0`` itself,
-    so the only difference from ``loss_pre`` is the conditioning (plan §3.1/§4.2).
-    """
-    edge, edge_mask, ref = polygon_condition_tensors(
-        cond["normals"], cond["d"], cond["center"], cond["mask"], canvas
+    """Fused ``(S_m, G_m)`` embedding; the polygon path uses the v3 tensors."""
+    edge, mask, ref = polygon_condition_tensors(
+        bank.normals, bank.d, bank.center, bank.mask, canvas
     )
-    emb = model.condition(
-        x0n.shape[0],
-        star_feats=cond["star_feats"],
+    return model.condition(
+        bank.star_feats.shape[0],
+        star_feats=bank.star_feats,
         edge_feats=edge,
-        edge_mask=edge_mask,
+        edge_mask=mask,
         ref=ref,
     )
-    eps = model(diffusion.q_sample(x0n, t, noise), t, emb)
-    return F.mse_loss(eps, noise)
 
 
-@torch.no_grad()
 def evaluate_batch(
     model: DelayedDenoiser,
-    fixed: dict,
-    bank: BankTensors | None,
+    fixed_x0n: torch.Tensor,
+    fixed_bank: BankTensors,
     diffusion: GaussianDiffusion,
-    device: torch.device,
-    t_trigger: int,
-    stage: str,
+    sigma_b: float,
     canvas: float,
+    t_m: int,
+    stage: str,
+    generator: torch.Generator | None = None,
 ) -> dict:
-    """Fixed-sample validation loss on the pre and post halves."""
+    """Validation losses for the stages enabled by ``stage``."""
     model.eval()
-    t = fixed["t"].to(device)
-    noise = fixed["noise"].to(device)
-    x0n = fixed["x0"].to(device)
-    post = t <= t_trigger
-    out = {"val_pre": float("nan"), "val_post": float("nan"), "val_post_count": 0}
-
-    if stage in ("pre", "joint") and torch.any(~post):
-        sel = ~post
-        out["val_pre"] = float(loss_pre(model, x0n[sel], diffusion, t[sel], noise[sel]).item())
-    if stage in ("post", "joint") and torch.any(post) and bank is not None:
-        usable = fixed["usable"].to(device) & post
-        if bool(torch.any(usable)):
-            sel = torch.nonzero(usable, as_tuple=False).squeeze(-1)
-            out["val_post"] = float(
-                loss_post(model, bank.gather(sel), x0n[sel], diffusion, t[sel], noise[sel],
-                          canvas).item()
+    out: dict[str, float] = {}
+    with torch.no_grad():
+        if stage in ("pre", "joint"):
+            out["val_pre"] = float(loss_pre(model, fixed_x0n, diffusion, t_m, generator))
+        if stage in ("bridge", "joint") and fixed_bank.z_m.shape[0]:
+            cond = condition_embedding(model, fixed_bank, canvas)
+            out["val_bridge"] = float(
+                loss_bridge(model, fixed_bank, cond, sigma_b, canvas, generator)
             )
-            out["val_post_count"] = int(sel.numel())
     model.train()
-    vals = [v for v in (out["val_pre"], out["val_post"]) if np.isfinite(v)]
+    vals = [v for v in out.values() if np.isfinite(v)]
     out["val_total"] = float(np.mean(vals)) if vals else float("nan")
+    out["val_bridge_count"] = float(fixed_bank.z_m.shape[0])
     return out
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Train the delayed polygon-conditioned diffusion (v3)")
-    ap.add_argument("--config", default="delayed_polygon_gauge")
-    ap.add_argument("--dataset", required=True, help="dataset directory holding train.npz/val.npz")
-    ap.add_argument("--stage", default="joint", choices=STAGES)
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--epochs", type=int, default=None)
-    ap.add_argument("--device", default="auto")
-    ap.add_argument("--outdir", default=None)
-    ap.add_argument("--tag", default=None)
-    ap.add_argument("--refresh-every", type=int, default=None)
-    ap.add_argument("--limit", type=int, default=None, help="debug: cap the train split")
-    ap.add_argument("--no-early-stop", action="store_true")
-    ap.add_argument("--no-warm-start", action="store_true")
-    ap.add_argument("--init", default=None, help="override the warm-start checkpoint")
-    args = ap.parse_args(argv)
+# -------------------------------------------------------------------------- ema
+def ema_decay(step: int, decay: float, warmup: int) -> float:
+    if warmup <= 0:
+        return decay
+    return min(decay, (1.0 + step) / (warmup + step))
 
+
+@torch.no_grad()
+def update_ema(student: DelayedDenoiser, teacher: DelayedDenoiser, decay: float) -> None:
+    for ps, pt in zip(student.parameters(), teacher.parameters()):
+        pt.mul_(decay).add_(ps.detach(), alpha=1.0 - decay)
+    for bs, bt in zip(student.buffers(), teacher.buffers()):
+        bt.copy_(bs)
+
+
+# ------------------------------------------------------------------------- main
+def _parse() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Delayed Gauge diffusion (plan v3)")
+    p.add_argument("--stage", choices=STAGES, default="joint")
+    p.add_argument("--config", default="delayed_polygon_gauge")
+    p.add_argument("--dataset", default=None, help="dataset directory or train.npz")
+    p.add_argument("--epochs", type=int, default=None)
+    p.add_argument("--limit", type=int, default=None, help="cap the training samples")
+    p.add_argument("--val-limit", type=int, default=None)
+    p.add_argument("--batch-size", type=int, default=None)
+    p.add_argument("--lr", type=float, default=None)
+    p.add_argument("--refresh-every", type=int, default=None)
+    p.add_argument("--calibration", default=None, help="calibration.json (required for bridge/joint)")
+    p.add_argument("--init", default=None, help="checkpoint to warm start from")
+    p.add_argument("--outdir", default=None)
+    p.add_argument("--tag", default=None)
+    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--device", default="cpu")
+    p.add_argument("--log-level", default="epoch")
+    return p.parse_args()
+
+
+def _resolve_dataset(arg: str | None, cfg: ExperimentConfig) -> Path:
+    if arg:
+        p = Path(arg)
+        return p if p.suffix == ".npz" else (p / "train.npz")
+    return Path(cfg.data.train_path)
+
+
+def main() -> None:
+    args = _parse()
     cfg = ExperimentConfig.load(args.config)
-    train_cfg = dict(cfg.train)
-    device = torch.device(
-        args.device if args.device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
-    )
-    set_seed(args.seed)
-    dataset_dir = Path(args.dataset)
-    tag = args.tag or f"v3_{args.stage}_s{args.seed}"
-    outdir = Path(args.outdir) if args.outdir else make_run_dir(OUTPUT_ROOT / "training", tag)
-    outdir.mkdir(parents=True, exist_ok=True)
-    epochs = int(args.epochs or train_cfg["epochs"])
-    t_trigger = int(cfg.delayed.trigger_timestep)
-    refresh_every = int(args.refresh_every or train_cfg.get("condition_refresh_epochs", 5))
-    canvas = float(cfg.canvas_size)
-    dim = int(cfg.data_dim)
-    needs_bank = args.stage in ("post", "joint")
+    dcfg = cfg.delayed
+    stage = args.stage
+    tcfg = cfg.train
+    epochs = args.epochs or int(tcfg["epochs"])
+    batch_size = args.batch_size or int(tcfg["batch_size"])
+    lr = args.lr or float(tcfg["lr"])
+    refresh_every = args.refresh_every or int(tcfg["condition_refresh_epochs"])
+    seed = args.seed if args.seed is not None else int(tcfg.get("seeds", [0])[0])
+    device = torch.device(args.device)
+    set_seed(seed)
+    torch.manual_seed(seed)
 
-    print(f"[train] stage={args.stage} seed={args.seed} device={device} out={outdir}")
-    print(f"[train] trigger_timestep={t_trigger} refresh_every={refresh_every} target=X_0")
-
-    train_split = load_split(dataset_dir / "train.npz", canvas)
-    val_split = load_split(dataset_dir / "val.npz", canvas)
-    star_train = np.asarray(train_split.arrays["star_vertices"], dtype=np.float64)
-    star_val = np.asarray(val_split.arrays["star_vertices"], dtype=np.float64)
+    train_npz = _resolve_dataset(args.dataset, cfg)
+    val_npz = train_npz.with_name("val.npz")
+    train = load_split(train_npz, canvas_size=float(cfg.canvas_size), name="train")
+    val = load_split(val_npz, canvas_size=float(cfg.canvas_size), name="val")
+    stars_train = np.asarray(train.arrays["star_vertices"], dtype=np.float64)
+    stars_val = np.asarray(val.arrays["star_vertices"], dtype=np.float64)
     if args.limit:
-        star_train = star_train[: args.limit]
-    n_train = star_train.shape[0]
-    print(f"[train] train n={n_train} val n={star_val.shape[0]}")
+        stars_train = stars_train[: args.limit]
+    rng_idx = np.random.default_rng(seed)
+    val_limit = args.val_limit or int(tcfg.get("val_samples", 1024))
+    val_idx = rng_idx.choice(stars_val.shape[0], size=min(val_limit, stars_val.shape[0]), replace=False)
+    val_idx.sort()
+    stars_val = stars_val[val_idx]
 
-    scaler = CoordScaler.from_data(star_train)
-    x0n_train = torch.from_numpy(
-        scaler.norm(star_train).reshape(n_train, dim).astype(np.float32)
+    scaler = CoordScaler.from_data(stars_train)
+    calibration: Calibration | None = None
+    if stage in ("bridge", "joint"):
+        if not args.calibration:
+            raise SystemExit("--calibration is required for stage bridge/joint (plan v3 §8.2)")
+        calibration = load_calibration(args.calibration)
+        sigma_b = float(calibration.sigma_b)
+        rho_cal = float(calibration.rho_cal)
+    else:
+        sigma_b = 0.0
+        rho_cal = 0.0
+
+    diffusion = make_diffusion(cfg).to(device)
+    model = DelayedDenoiser(
+        model_cfg={
+            "data_dim": int(cfg.data_dim),
+            "cond_dim": int(cfg.model.cond_dim),
+            "hidden": int(cfg.model.hidden),
+            "n_blocks": int(cfg.model.n_blocks),
+            "time_dim": int(cfg.model.time_dim),
+            "dropout": float(cfg.model.dropout),
+        },
+        star_cfg=dcfg.star_condition,
+        poly_cfg=dcfg.polygon_condition,
     ).to(device)
-    print(f"[train] scaler mean={scaler.mean.round(3)} std={scaler.std.round(3)}")
-
-    dcfg = cfg.diffusion
-    diffusion = GaussianDiffusion(
-        num_timesteps=dcfg["num_timesteps"],
-        schedule=dcfg["schedule"],
-        cosine_s=dcfg.get("cosine_s", 0.008),
-        abar_min=dcfg.get("abar_min", 1e-3),
-    ).to(device)
-
-    model = DelayedDenoiser(cfg.model, cfg.delayed.star_condition, cfg.delayed.polygon_condition).to(device)
-    init_path = args.init or train_cfg.get("init_from_checkpoint")
-    init_info: dict = {"warm_started": False}
-    if not args.no_warm_start and init_path:
-        path = Path(init_path)
-        if not path.is_absolute():
-            path = EXPERIMENT_ROOT / path
-        if path.exists():
-            # 宽松加载：形状一致的张量全部装入（骨干 + 星形/多边形编码器 + 输出头）。
-            # 只装骨干会把 null_star/null_poly 留在随机初始化上，触发步的预测就完全失真。
-            init_info = load_model_state(model, str(path))
-            try:
-                audit = audit_backbone_state(model, torch.load(str(path), map_location="cpu",
-                                                               weights_only=False)["model"])
-                init_info["backbone_compatible"] = audit.ok
-            except Exception:  # noqa: BLE001 - 审计只是诊断信息
-                init_info["backbone_compatible"] = None
-            init_info["warm_started"] = True
-            init_info["checkpoint"] = str(path)
-            print(f"[train] warm start <- {path.name}: {init_info.get('n_loaded')} tensors, "
-                  f"{len(init_info.get('skipped', []))} skipped")
-        else:
-            print(f"[train] warm-start checkpoint missing: {path}")
-            init_info = {"warm_started": False, "missing": str(path)}
-    model.train()
     teacher = copy.deepcopy(model).to(device)
     teacher.eval()
     for p in teacher.parameters():
         p.requires_grad_(False)
 
-    n_params = model.num_parameters()
-    print(f"[train] params={n_params/1e6:.3f}M  warm_start={init_info['warm_started']}")
+    init_info: dict = {}
+    if args.init:
+        init = Path(args.init)
+        try:
+            info = load_model_state(model, str(init))
+            init_info = {"checkpoint": init.name, "strict": False, **info}
+            print(f"[train] warm start <- {init.name}: {info}")
+        except Exception as exc:  # pragma: no cover - diagnostics only
+            info = load_backbone_from_checkpoint(model, str(init))
+            init_info = {"checkpoint": init.name, "backbone_only": True, **info}
+            print(f"[train] backbone-only warm start <- {init.name}: {info} ({exc})")
+        ckpt = torch.load(init, map_location="cpu", weights_only=False)
+        if "scaler" in ckpt:
+            scaler = CoordScaler.from_dict(ckpt["scaler"])
+            init_info["scaler_reused"] = True
+    teacher.load_state_dict(model.state_dict())
 
-    opt = torch.optim.AdamW(model.parameters(), lr=float(train_cfg["lr"]),
-                            weight_decay=float(train_cfg["weight_decay"]))
-    batch_size = int(train_cfg["batch_size"])
-    steps_per_epoch = int(np.ceil(n_train / batch_size))
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        opt, T_max=epochs * steps_per_epoch,
-        eta_min=float(train_cfg.get("lr_floor_fraction", 0.05)) * float(train_cfg["lr"]),
+    run_dir = make_run_dir(OUTPUT_ROOT / "training", args.tag or f"v3_{stage}")
+    dump_json(cfg.to_dict(), run_dir / "config.json")
+
+    x0_train = torch.as_tensor(
+        scaler.norm(stars_train).reshape(stars_train.shape[0], -1),
+        dtype=torch.float32,
+        device=device,
     )
-    grad_clip = float(train_cfg.get("grad_clip", 1.0))
-    ema_base = float(train_cfg.get("ema_decay", 0.999))
-    ema_warmup = int(train_cfg.get("ema_warmup", 200))
-    val_every = int(train_cfg.get("val_every", 2))
+    x0_val = torch.as_tensor(
+        scaler.norm(stars_val).reshape(stars_val.shape[0], -1),
+        dtype=torch.float32,
+        device=device,
+    )
 
-    gval = torch.Generator(device="cpu").manual_seed(12345)
-    n_val = min(int(train_cfg.get("val_samples", 1024)), star_val.shape[0])
-    val_idx = torch.randperm(star_val.shape[0], generator=gval)[:n_val]
-    fixed = {
-        "idx": val_idx,
-        "t": torch.randint(0, diffusion.num_timesteps, (n_val,), generator=gval),
-        "noise": torch.randn((n_val, dim), generator=gval),
-        "x0": torch.from_numpy(scaler.norm(star_val[val_idx.numpy()]).reshape(n_val, dim).astype(np.float32)),
-        "usable": torch.ones(n_val, dtype=torch.bool),
-    }
+    bank: ConditionBank | None = None
+    val_bank: ConditionBank | None = None
+    val_tensors = BankTensors.empty(int(dcfg.polygon_generator.max_edges), int(cfg.data_dim), device)
+    ema_step = 0
+
+    def refresh_banks(epoch: int) -> None:
+        nonlocal bank, val_bank, val_tensors
+        nonlocal ema_step
+        t0 = time.time()
+        bank = build_condition_bank(
+            teacher,
+            stars_train,
+            diffusion,
+            scaler,
+            cfg,
+            rho_cal=rho_cal,
+            sigma_b=sigma_b,
+            seed=seed,
+            device=device,
+            epoch=epoch,
+            ema_step=ema_step,
+        )
+        val_bank = build_condition_bank(
+            teacher,
+            stars_val,
+            diffusion,
+            scaler,
+            cfg,
+            rho_cal=rho_cal,
+            sigma_b=sigma_b,
+            seed=seed + 1,
+            device=device,
+            epoch=epoch,
+            ema_step=ema_step,
+        )
+        tensors = BankTensors.from_bank(val_bank, device)
+        keep = np.nonzero(val_bank.valid)[0]
+        val_tensors = BankTensors.from_bank(val_bank, device, keep) if keep.size else BankTensors.empty(
+            tensors.normals.shape[1], tensors.z_m.shape[1], device
+        )
+        ps = bank.polygon_summary
+        gmax = bank.summary().get("gt_gauge", {}).get("max", float("nan"))
+        print(
+            f"[bank] epoch {epoch} ({time.time() - t0:.1f}s): "
+            f"trigger {ps.get('trigger_star_valid_rate', 0.0):.1%} "
+            f"polygon {ps.get('polygon_valid_rate', 0.0):.1%} "
+            f"valid {bank.valid_fraction:.1%} "
+            f"gt_gauge {gmax:.3f}"
+        )
+
+    if stage in ("bridge", "joint"):
+        refresh_banks(0)
+
+    n_train = x0_train.shape[0]
+    n_steps = max(1, n_train // batch_size)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=float(tcfg["weight_decay"]))
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        opt,
+        T_max=max(1, epochs * n_steps),
+        eta_min=float(tcfg.get("lr_floor_fraction", 0.05)) * lr,
+    )
+
+    log_path = run_dir / "train_log.csv"
+    fields = [
+        "epoch",
+        "loss_pre",
+        "loss_bridge",
+        "val_pre",
+        "val_bridge",
+        "val_total",
+        "lr",
+        "grad_norm",
+        "n_pre",
+        "n_bridge",
+        "bank_valid_fraction",
+        "lambda_m_p50",
+        "refreshed",
+        "epoch_s",
+        "elapsed_s",
+    ]
+    with log_path.open("w", newline="", encoding="utf-8") as fh:
+        csv.DictWriter(fh, fieldnames=fields).writeheader()
 
     history: list[dict] = []
-    bank: ConditionBank | None = None
-    bank_t: BankTensors | None = None
-    val_bank: ConditionBank | None = None
-    val_bank_t: BankTensors | None = None
-    val_bank_frozen = False
-    best_val = float("inf")
+    best = float("inf")
     best_epoch = -1
-    patience = int(train_cfg.get("early_stop_patience", 80))
-    min_delta = float(train_cfg.get("early_stop_min_delta", 1e-5))
-    ema_step = 0
-    t0 = time.perf_counter()
-    _PROFILE_STEPS = bool(os.environ.get("DSH_PROFILE_STEPS"))
+    bad_epochs = 0
+    t_start = time.time()
+    batch_rng = np.random.default_rng(seed + 11)
+    gen = torch.Generator(device="cpu")
 
-    log_path = outdir / "train_log.csv"
-    with log_path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(["epoch", "loss_pre", "loss_post", "val_pre", "val_post", "val_total",
-                         "lr", "grad_norm", "n_pre", "n_post", "bank_valid_fraction",
-                         "collision_target_rate", "refreshed", "epoch_s", "elapsed_s"])
-        for epoch in range(1, epochs + 1):
-            refreshed = needs_bank and (bank is None or (epoch - 1) % refresh_every == 0)
-            if refreshed:
-                t_ref = time.perf_counter()
-                bank = build_condition_bank(teacher, star_train, diffusion, scaler, cfg,
-                                            seed=args.seed * 1000 + epoch, device=device,
-                                            epoch=epoch, ema_step=ema_step)
-                bank_t = BankTensors.from_bank(bank, device)
-                if not val_bank_frozen:
-                    val_stars = star_val[val_idx.numpy()]
-                    val_bank = build_condition_bank(teacher, val_stars, diffusion, scaler, cfg,
-                                                    seed=args.seed * 1000 + epoch + 500,
-                                                    device=device, epoch=epoch, ema_step=ema_step)
-                    val_bank_t = BankTensors.from_bank(val_bank, device)
-                    if val_bank.valid_fraction >= float(train_cfg.get("val_bank_min_valid", 0.5)):
-                        val_bank_frozen = True
-                        print(f"  [epoch {epoch}] validation bank frozen "
-                              f"(valid {val_bank.valid_fraction*100:.1f}%)")
-                summ = bank.polygon_summary
-                print(f"  [epoch {epoch}] bank refreshed in {time.perf_counter()-t_ref:.1f}s  "
-                      f"trigger {summ['trigger_star_valid_rate']*100:.1f}%  "
-                      f"polygon {summ['polygon_valid_rate']*100:.1f}%  "
-                      f"target {summ['collision_target_rate']*100:.1f}%  "
-                      f"valid {bank.valid_fraction*100:.1f}%")
+    for epoch in range(1, epochs + 1):
+        t_epoch = time.time()
+        refreshed = False
+        if stage in ("bridge", "joint") and epoch > 1 and (epoch - 1) % refresh_every == 0:
+            refresh_banks(epoch)
+            refreshed = True
+        model.train()
+        sums = {"pre": 0.0, "bridge": 0.0, "n_pre": 0, "n_bridge": 0, "grad": 0.0, "updates": 0}
+        for _ in range(n_steps):
+            idx = batch_rng.choice(n_train, size=min(batch_size, n_train), replace=False)
+            idx_t = torch.as_tensor(idx, dtype=torch.long, device=device)
+            x0n = x0_train[idx_t]
+            gen.manual_seed(int(batch_rng.integers(1 << 30)))
+            total = torch.zeros((), device=device)
+            if stage in ("pre", "joint"):
+                lp = loss_pre(model, x0n, diffusion, int(dcfg.trigger_timestep), gen)
+                sums["pre"] += float(lp.detach())
+                sums["n_pre"] += 1
+                total = total + lp
+            if stage in ("bridge", "joint"):
+                ok = bank.valid[idx]
+                if ok.any():
+                    sub = BankTensors.from_bank(bank, device, idx[ok])
+                    cond = condition_embedding(model, sub, float(cfg.canvas_size))
+                    lb = loss_bridge(
+                        model,
+                        sub,
+                        cond,
+                        sigma_b,
+                        float(cfg.canvas_size),
+                        gen,
+                    )
+                    sums["bridge"] += float(lb.detach())
+                    sums["n_bridge"] += 1
+                    total = total + float(dcfg.bridge.loss_weight) * lb
+            if not torch.isfinite(total):
+                raise RuntimeError(f"non-finite loss at epoch {epoch}")
+            opt.zero_grad(set_to_none=True)
+            total.backward()
+            gn = torch.nn.utils.clip_grad_norm_(model.parameters(), float(tcfg["grad_clip"]))
+            opt.step()
+            scheduler.step()
+            sums["grad"] += float(gn)
+            sums["updates"] += 1
+            ema_step += 1
+            update_ema(
+                model,
+                teacher,
+                ema_decay(ema_step, float(tcfg["ema_decay"]), int(tcfg["ema_warmup"])),
+            )
 
-            model.train()
-            perm = torch.randperm(n_train, device=device)
-            sum_pre, n_pre, sum_post, n_post = 0.0, 0, 0.0, 0
-            gnorm = 0.0
-            t_epoch = time.perf_counter()
-            for step_i, start in enumerate(range(0, n_train, batch_size)):
-                t_step = time.perf_counter()
-                idx = perm[start:start + batch_size]
-                t = torch.randint(0, diffusion.num_timesteps, (idx.numel(),), device=device)
-                noise = torch.randn((idx.numel(), dim), device=device)
-                post = t <= t_trigger
+        loss_pre_mean = sums["pre"] / sums["n_pre"] if sums["n_pre"] else float("nan")
+        loss_bridge_mean = sums["bridge"] / sums["n_bridge"] if sums["n_bridge"] else float("nan")
 
-                loss = torch.zeros((), device=device)
-                stats = {"pre": 0.0, "post": 0.0}
+        metrics: dict = {}
+        if epoch % int(tcfg["val_every"]) == 0 or epoch == epochs:
+            metrics = evaluate_batch(
+                model,
+                x0_val,
+                val_tensors,
+                diffusion,
+                sigma_b,
+                float(cfg.canvas_size),
+                int(dcfg.trigger_timestep),
+                stage,
+                gen,
+            )
 
-                if args.stage in ("pre", "joint") and torch.any(~post):
-                    sel = ~post
-                    loss_pre_b = loss_pre(model, x0n_train[idx[sel]], diffusion, t[sel], noise[sel])
-                    loss = loss + loss_pre_b
-                    stats["pre"] = float(loss_pre_b.item())
-                    sum_pre += stats["pre"] * int(sel.sum())
-                    n_pre += int(sel.sum())
+        row = {
+            "epoch": epoch,
+            "loss_pre": loss_pre_mean,
+            "loss_bridge": loss_bridge_mean,
+            "val_pre": metrics.get("val_pre", float("nan")),
+            "val_bridge": metrics.get("val_bridge", float("nan")),
+            "val_total": metrics.get("val_total", float("nan")),
+            "lr": scheduler.get_last_lr()[0],
+            "grad_norm": sums["grad"] / max(1, sums["updates"]),
+            "n_pre": sums["n_pre"],
+            "n_bridge": sums["n_bridge"],
+            "bank_valid_fraction": bank.valid_fraction if bank is not None else float("nan"),
+            "lambda_m_p50": float(np.nanmedian(bank.lambda_m[bank.valid])) if bank is not None and bank.valid.any() else float("nan"),
+            "refreshed": int(refreshed),
+            "epoch_s": time.time() - t_epoch,
+            "elapsed_s": time.time() - t_start,
+        }
+        with log_path.open("a", newline="", encoding="utf-8") as fh:
+            csv.DictWriter(fh, fieldnames=fields).writerow(row)
+        history.append(row)
+        msg = (
+            f"[epoch {epoch}/{epochs}] {row['epoch_s']:.1f}s "
+            f"pre {loss_pre_mean:.5f} bridge {loss_bridge_mean:.5f} "
+            f"val {row['val_total']:.5f}"
+        )
+        print(msg, flush=True)
 
-                if args.stage in ("post", "joint") and torch.any(post):
-                    sel = post
-                    ok = bank_t.valid[idx[sel]]
-                    if torch.any(ok):
-                        rows = idx[sel][ok]
-                        loss_post_b = loss_post(model, bank_t.gather(rows), x0n_train[rows],
-                                                diffusion, t[sel][ok], noise[sel][ok], canvas)
-                        loss = loss + loss_post_b
-                        stats["post"] = float(loss_post_b.item())
-                        n_b = int(rows.numel())
-                        sum_post += stats["post"] * n_b
-                        n_post += n_b
-
-                t_fwd = time.perf_counter()
-                opt.zero_grad(set_to_none=True)
-                if loss.requires_grad:
-                    loss.backward()
-                    t_bwd = time.perf_counter()
-                    gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip))
-                    opt.step()
-                scheduler.step()
-                ema_step += 1
-                update_ema(teacher, model, _ema_decay(ema_base, ema_step, ema_warmup))
-                if _PROFILE_STEPS:
-                    print(f"    [step {step_i}] {time.perf_counter() - t_step:.3f}s "
-                          f"(fwd {t_fwd - t_step:.3f}s bwd {t_bwd - t_fwd:.3f}s "
-                          f"pre {stats['pre']:.4f} post {stats['post']:.4f} n {idx.numel()})")
-
-            loss_pre_ep = sum_pre / n_pre if n_pre else float("nan")
-            loss_post_ep = sum_post / n_post if n_post else float("nan")
-            summary_ep = bank.polygon_summary if bank is not None else {}
-            row = {
-                "epoch": epoch,
-                "loss_pre": loss_pre_ep,
-                "loss_post": loss_post_ep,
-                "lr": opt.param_groups[0]["lr"],
-                "grad_norm": gnorm,
-                "n_pre": n_pre,
-                "n_post": n_post,
-                "bank_valid_fraction": bank.valid_fraction if bank is not None else float("nan"),
-                "collision_target_rate": float(summary_ep.get("collision_target_rate", np.nan)),
-                "refreshed": bool(refreshed),
-            }
-            if (epoch % val_every == 0 or epoch == 1) and (val_bank_t is not None or not needs_bank):
-                fixed["usable"] = val_bank_t.valid if val_bank_t is not None else fixed["usable"]
-                row.update(evaluate_batch(model, fixed, val_bank_t, diffusion, device, t_trigger,
-                                          args.stage, canvas))
-            else:
-                row.update({"val_pre": float("nan"), "val_post": float("nan"),
-                            "val_total": float("nan")})
-            row["epoch_s"] = time.perf_counter() - t_epoch
-            row["elapsed_s"] = time.perf_counter() - t0
-            history.append(row)
-            writer.writerow([epoch, f"{loss_pre_ep:.8f}", f"{loss_post_ep:.8f}",
-                             f"{row['val_pre']:.8f}", f"{row['val_post']:.8f}",
-                             f"{row['val_total']:.8f}", f"{row['lr']:.3e}", f"{gnorm:.4f}",
-                             n_pre, n_post, f"{row['bank_valid_fraction']:.4f}",
-                             f"{row['collision_target_rate']:.4f}", int(refreshed),
-                             f"{row['epoch_s']:.2f}", f"{row['elapsed_s']:.2f}"])
-            fh.flush()
-
-            val_total = row.get("val_total", float("nan"))
-            selectable = (not needs_bank or val_bank_frozen) and np.isfinite(val_total)
-            if selectable and val_total < best_val - min_delta:
-                best_val, best_epoch = val_total, epoch
-                _save(outdir / "best.pt", model, teacher, cfg, scaler, args.seed, epoch, row,
-                      init_info, args.stage)
-            if epoch % 5 == 0 or epoch == 1:
-                print(f"  epoch {epoch:4d}/{epochs}  pre {loss_pre_ep:.5f}  post {loss_post_ep:.5f}  "
-                      f"val {val_total:.5f}  best {best_val:.5f}@{best_epoch}  "
-                      f"{row['epoch_s']:.2f}s/ep  polys {row['bank_valid_fraction']*100:.0f}%")
-            if not args.no_early_stop and best_epoch > 0 and epoch - best_epoch >= patience:
-                print(f"  early stop at epoch {epoch} (best {best_val:.6f} @ {best_epoch})")
+        score = row["val_total"]
+        if np.isfinite(score) and score < best - float(tcfg["early_stop_min_delta"]):
+            best = score
+            best_epoch = epoch
+            bad_epochs = 0
+            _save(run_dir / "best.pt", model, teacher, scaler, cfg, epoch, best, calibration, init_info)
+        elif np.isfinite(score):
+            bad_epochs += 1
+            if bad_epochs >= int(tcfg["early_stop_patience"]):
+                print(f"[train] early stop at epoch {epoch} (best {best:.5f} @ {best_epoch})")
                 break
 
-    _save(outdir / "last.pt", model, teacher, cfg, scaler, args.seed, history[-1]["epoch"],
-          history[-1], init_info, args.stage)
-    if not (outdir / "best.pt").exists():
-        import shutil
-
-        print("[train] no epoch had a usable validation loss; keeping last.pt as best.pt")
-        shutil.copyfile(outdir / "last.pt", outdir / "best.pt")
-        best_epoch = history[-1]["epoch"]
-    total_s = time.perf_counter() - t0
+    _save(run_dir / "last.pt", model, teacher, scaler, cfg, epoch, best, calibration, init_info)
     summary = {
-        "method": "delayed_polygon_gauge",
-        "version": "v3",
-        "stage": args.stage,
-        "target": "X_0 (raw vertices, scaler-normalised)",
-        "seed": args.seed,
-        "device": str(device),
-        "dataset": str(dataset_dir),
-        "dataset_train_sha256": sha256_file(dataset_dir / "train.npz"),
-        "n_train": n_train,
-        "n_val": int(star_val.shape[0]),
-        "epochs_run": len(history),
-        "epochs_max": epochs,
+        "stage": stage,
+        "target": "z_0^G = F^{-1}_{P_m,1}(X_0^gt)  (Gauge coordinates, plan v3 §1.2)",
+        "best_val": best,
         "best_epoch": best_epoch,
-        "best_val_total": best_val,
-        "train_time_s": total_s,
-        "seconds_per_epoch": total_s / max(len(history), 1),
-        "params_total": n_params,
-        "steps_per_epoch": steps_per_epoch,
-        "trigger_timestep": t_trigger,
-        "refresh_every": refresh_every,
-        "config": cfg.to_dict(),
-        "scaler": scaler.to_dict(),
-        "backbone_init": init_info,
-        "environment": python_environment(),
+        "epochs_run": len(history),
+        "elapsed_s": time.time() - t_start,
+        "n_train": int(n_train),
+        "batch_size": batch_size,
+        "lr": lr,
+        "seed": seed,
+        "device": str(device),
+        "sigma_b": sigma_b,
+        "rho_cal": rho_cal,
+        "calibration": calibration.as_dict() if calibration is not None else None,
+        "init": init_info,
+        "polygon_generator": {
+            "version": "v3 §4 (support + calibrated margin, no cut edges)",
+            "config": _plain(dcfg.polygon_generator),
+        },
+        "lambda_schedule": _plain(dcfg.lambda_schedule),
+        "bridge": _plain(dcfg.bridge),
+        "bank": bank.summary() if bank is not None else None,
+        "val_bank": val_bank.summary() if val_bank is not None else None,
         "git_sha": git_sha(),
-        "checkpoint_best_sha256": sha256_file(outdir / "best.pt") if (outdir / "best.pt").exists() else None,
-        "checkpoint_last_sha256": sha256_file(outdir / "last.pt"),
-        "outdir": str(outdir),
-        "all_finite": bool(all(np.isfinite(h["val_total"]) or h["epoch"] != 1 for h in history)),
+        "environment": python_environment(),
+        "config": cfg.to_dict(),
+        "checkpoint_sha256": _sha(run_dir / "best.pt"),
     }
-    dump_json(summary, outdir / "summary.json")
-    dump_json(history, outdir / "history.json")
-    dump_json(cfg.to_dict(), outdir / "config_resolved.json")
-    if bank is not None:
-        dump_json(bank.summary(), outdir / "polygon_generation_report.json")
-    print(f"[train] done in {total_s:.1f}s  best val {best_val:.6f} @ epoch {best_epoch}")
-    print(f"[train] checkpoints in {outdir}")
-    return 0
+    dump_json(summary, run_dir / "summary.json")
+    dump_json(history, run_dir / "history.json")
+    print(f"[train] done: best {best:.5f} @ epoch {best_epoch} -> {run_dir}")
 
 
-def _save(path: Path, model: DelayedDenoiser, teacher: DelayedDenoiser, cfg: ExperimentConfig,
-          scaler: CoordScaler, seed: int, epoch: int, row: dict, init_info: dict,
-          stage: str) -> None:
+def _plain(obj):
+    from dataclasses import asdict, is_dataclass
+
+    return asdict(obj) if is_dataclass(obj) else obj
+
+
+def _sha(path: Path) -> str | None:
+    return sha256_file(str(path)) if Path(path).exists() else None
+
+
+def _save(path, model, teacher, scaler, cfg, epoch, val_loss, calibration, init_info) -> None:
     torch.save(
         {
             "model": model.state_dict(),
-            "teacher": teacher.state_dict(),
+            "ema": teacher.state_dict(),
+            "scaler": scaler.to_dict(),
+            "config": cfg.to_dict(),
             "method": "delayed_polygon_gauge",
             "version": "v3",
-            "stage": stage,
             "epoch": int(epoch),
-            "val_loss": float(row.get("val_total", float("nan"))),
-            "train_log_row": row,
-            "config": cfg.to_dict(),
-            "scaler": scaler.to_dict(),
-            "seed": int(seed),
-            "trigger_timestep": int(cfg.delayed.trigger_timestep),
-            "backbone_init": init_info,
+            "val_loss": float(val_loss) if np.isfinite(val_loss) else None,
+            "calibration": calibration.as_dict() if calibration is not None else None,
+            "init": init_info,
+            "git_sha": git_sha(),
         },
         path,
     )
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

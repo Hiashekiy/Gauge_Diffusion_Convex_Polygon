@@ -1,18 +1,26 @@
-"""凸多边形生成器（v3 方案 §5，同一生成器用于训练 / 推理 / 评估）。
+"""Deterministic polygon construction from the predicted clean star (plan v3 §4).
 
-构造链条（确定性，无事后拒绝采样）::
+One generator for training and inference (the only allowed difference is that the
+offline calibration may look at labels).  For every predicted star the polygon is
 
-    法向 a_j : m ~ U{5..10} 个分层法向，循环角间隙 < pi
-    参考点 c : 顶点均值 + 受检小偏移（偏移后必须仍在预测星凸包内）
-    支撑 h_j : max_i a_j^T (x_i - c)          —— 预测星在该法向上的支撑距离
-    初始偏移 : d_j = h_j + mu_j, mu_j ~ U(0.05, 0.20) * r   （P_0 必然包含整颗星）
-    切入边 K : 随机 1~3 条边，d_j(tau) = (1 - tau) h_j      （方案 §5.2.5）
-    切入深度 : 精确弧长碰撞比 C(tau) 关于 tau 单调不减，二分求解 C(tau) = C* = 0.22
-               （方案 §5.2.6 / §5.2.7），实际比例必须落在 [0.15, 0.30]
+    P_m = { x : a_j^T (x - c) <= d_j },     d_j = h_j^pred + rho_cal * r_m + mu_j,
 
-方案 §5.2.9 要求记录的统计量都在 :class:`PolygonBatch` 上：``collision_ratio``、
-``num_cut_edges``、``cut_depth_tau``、``center_offset_ratio``、``area_ratio`` 以及
-触发星有效率 / 构造成功率 / 碰撞目标达成率。
+with
+
+* ``a_j``    stratified-angular unit normals, ``m in [min_edges, max_edges]``, with a
+             bounded phase jitter and the hard requirement ``max gap < pi`` (§4.2),
+* ``c``      the predicted centre plus a *verified* offset inside the star hull (§4.3),
+* ``h_j``    ``max_i a_j^T (X0_hat_m,i - c)``, the support of the prediction (§4.4),
+* ``r_m``    ``max_i ||X0_hat_m,i - c||``,
+* ``rho_cal``the calibrated inverse-map margin from :mod:`calibration` (§4.5),
+* ``mu_j``   a non-negative random slack ``~ U(slack_fraction) * r_m`` (§4.6).
+
+``d_j >= h_j`` holds by construction, so ``P_m`` always contains the whole
+predicted star, and ``rho_cal`` is what makes it contain the *Ground-Truth* star
+with a Gauge margin.  There is no rejection sampling, no cut-and-bisect stage and
+no collision target: the plan explicitly retires the "polygon must cut 15-30% of
+the star" requirement, because a polygon that clips the star cannot encode the
+label invertibly (§0.2, §4.6).
 """
 
 from __future__ import annotations
@@ -21,15 +29,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .halfspace_ops import (
-    HalfspaceSet,
-    halfspace_gauge,
-    halfspace_margin,
-    segment_inside_length,
-)
+from .halfspace_ops import HalfspaceSet, halfspace_gauge, halfspace_margin
 
 FAIL_OK = 0
-F_STAR = 1  # invalid_trigger_star      —— 触发星本身就无效（不构造）
+F_STAR = 1  # invalid_trigger_star      -- the prediction itself is unusable
 F_STAR_GEOM = 2  # degenerate_star_geometry
 F_GAP = 3  # normal_gap
 F_CENTRE = 4  # center_outside_hull
@@ -37,7 +40,6 @@ F_OFFSET = 5  # nonpositive_offset
 F_NAN = 6  # non_finite
 F_EMPTY = 7  # empty_intersection
 F_DEGEN = 8  # degenerate_polygon
-F_COLLISION = 9  # collision_target_unreachable
 
 FAIL_LABELS = (
     "ok",
@@ -49,39 +51,32 @@ FAIL_LABELS = (
     "non_finite",
     "empty_intersection",
     "degenerate_polygon",
-    "collision_target_unreachable",
 )
-#: 触发星本身的问题不算“构造数值失败”（方案 §5.3）
+#: Problems of the trigger star itself are not construction failures (§5.3).
 NUMERIC_FAILURE_LABELS = frozenset(FAIL_LABELS[2:])
 
 
 @dataclass
 class PolygonBatch:
-    """一批多边形 + 构造诊断量（方案 §5.2.9）。"""
+    """A batch of polygons plus the construction diagnostics of §4.6."""
 
     hs: HalfspaceSet
     valid: np.ndarray
     failure: np.ndarray
     trigger_valid: np.ndarray
-    collision_target: float  # (,) C*
-    mu: np.ndarray  # (B, M) 随机松弛（非切入边）
-    h_pred: np.ndarray  # (B, M) 预测支撑距离
+    rho_cal: float  # (,)     calibrated margin used for every row
+    mu: np.ndarray  # (B, M)  random slack
+    h_pred: np.ndarray  # (B, M)  predicted support h_j^pred
     radius: np.ndarray  # (B,)   r_m
     area: np.ndarray  # (B,)
     inradius: np.ndarray  # (B,)
-    n_vertices: np.ndarray  # (B,)
-    edge_count: np.ndarray  # (B,)  实际活跃面数
-    n_faces: np.ndarray  # (B,)  生成的法向个数
-    center_offset_ratio: np.ndarray  # (B,)
-    area_ratio: np.ndarray  # (B,)   area / r^2
-    collision_ratio: np.ndarray  # (B,) 实际轮廓碰撞比例 C(tau)
-    num_cut_edges: np.ndarray  # (B,) 最终切入边数量
-    cut_depth_tau: np.ndarray  # (B,) 最终切入深度
-    pred_gauge_max: np.ndarray  # (B,) max_i g_P(x_i^pred)，切入后可以 > 1
+    n_vertices: np.ndarray  # (B,)   vertices of the reconstructed intersection
+    edge_count: np.ndarray  # (B,)   active faces
+    n_faces: np.ndarray  # (B,)      sampled normals
+    center_offset_ratio: np.ndarray  # (B,)  ||c - centre_of_star|| / r_m
+    area_ratio: np.ndarray  # (B,)   area / r_m^2
+    pred_gauge_max: np.ndarray  # (B,)  max_i g_{P_m}(X0_hat_i - c), must be <= 1
     vertices: list[np.ndarray] = field(default_factory=list)
-    #: 验收区间 ``[min, max]``（与 ``collision_target`` 一起进 summary）
-    collision_ratio_min: float = 0.15
-    collision_ratio_max: float = 0.30
 
     def __len__(self) -> int:
         return int(self.hs.batch)
@@ -101,7 +96,7 @@ class PolygonBatch:
             valid=self.valid[idx],
             failure=self.failure[idx],
             trigger_valid=self.trigger_valid[idx],
-            collision_target=self.collision_target,
+            rho_cal=self.rho_cal,
             mu=self.mu[idx],
             h_pred=self.h_pred[idx],
             radius=self.radius[idx],
@@ -112,9 +107,6 @@ class PolygonBatch:
             n_faces=self.n_faces[idx],
             center_offset_ratio=self.center_offset_ratio[idx],
             area_ratio=self.area_ratio[idx],
-            collision_ratio=self.collision_ratio[idx],
-            num_cut_edges=self.num_cut_edges[idx],
-            cut_depth_tau=self.cut_depth_tau[idx],
             pred_gauge_max=self.pred_gauge_max[idx],
             vertices=[self.vertices[i] for i in idx],
         )
@@ -124,10 +116,7 @@ class PolygonBatch:
         trig = int(self.trigger_valid.sum())
         ok = self.valid
         numeric_fail = np.isin(self.failure[~self.trigger_valid], list(NUMERIC_FAILURE_LABELS))
-        in_range = (
-            (self.collision_ratio[ok] >= self.collision_ratio_min)
-            & (self.collision_ratio[ok] <= self.collision_ratio_max)
-        )
+        r = np.maximum(self.radius[ok], 1e-12)
         return {
             "n": n,
             "trigger_star_valid": trig,
@@ -137,18 +126,20 @@ class PolygonBatch:
             "construction_numeric_failure": int(numeric_fail.sum()),
             "failure_histogram": self.failure_histogram(),
             "excluded_from_polygon_denominator": int(n - trig),
-            "collision_target": float(self.collision_target),
-            "collision_target_rate": float(in_range.mean()) if ok.any() else 0.0,
-            "collision_ratio": _stats(self.collision_ratio[ok]),
-            "num_cut_edges": _hist(self.num_cut_edges[ok]),
-            "cut_depth_tau": _stats(self.cut_depth_tau[ok]),
+            "rho_cal": float(self.rho_cal),
+            "slack_ratio": _stats(self.mu[ok] / r[:, None]),
+            "support_ratio": _stats(self.h_pred[ok] / r[:, None]),
+            "offset_ratio": _stats(
+                np.where(self.hs.mask[ok], self.hs.d[ok] / r[:, None], np.nan)
+            ),
             "n_faces_histogram": _hist(self.n_faces[ok]),
             "edge_count_histogram": _hist(self.edge_count[ok]),
-            "slack_ratio": _stats(self.mu[ok] / np.maximum(self.radius[ok, None], 1e-12)),
-            "support_ratio": _stats((self.h_pred[ok] / np.maximum(self.radius[ok, None], 1e-12))),
             "center_offset_ratio": _stats(self.center_offset_ratio[ok]),
             "polygon_area_ratio": _stats(self.area_ratio[ok]),
             "pred_gauge_max": _stats(self.pred_gauge_max[ok]),
+            "pred_containment_rate": (
+                float(np.mean(self.pred_gauge_max[ok] <= 1.0 + 1e-9)) if ok.any() else 0.0
+            ),
         }
 
 
@@ -175,10 +166,11 @@ def _hist(x: np.ndarray) -> dict[str, int]:
 
 # --------------------------------------------------------------------------
 def _star_hull_slack(points: np.ndarray, probe: np.ndarray) -> np.ndarray:
-    """``probe`` 在外尖五边形（偶数顶点）内的有符号距离 (B,)。
+    """Signed distance of ``probe`` inside the outer pentagon of a star (B,).
 
-    偶数顶点是外尖，其凸包包含于全部十个顶点的凸包，故此处为正即可证明
-    ``probe`` 严格位于完整凸包内部（保守判据，避免逐行 ``ConvexHull``）。
+    The even vertices are the outer spikes, whose convex hull is contained in the
+    hull of all ten vertices, so a positive value here proves ``probe`` lies
+    strictly inside the full hull (conservative and vectorised).
     """
     pent = np.asarray(points)[:, ::2]
     edge = np.roll(pent, -1, axis=1) - pent
@@ -190,7 +182,7 @@ def _star_hull_slack(points: np.ndarray, probe: np.ndarray) -> np.ndarray:
 
 
 def _spread_ratio(points: np.ndarray) -> np.ndarray:
-    """顶点协方差 ``sqrt(lambda_min / lambda_max)``，共线/塌缩时为 0。"""
+    """``sqrt(lambda_min / lambda_max)`` of the vertex covariance (0 if collapsed)."""
     rel = np.asarray(points) - np.asarray(points).mean(axis=1, keepdims=True)
     n = rel.shape[1]
     cxx = np.einsum("bi,bi->b", rel[..., 0], rel[..., 0]) / n
@@ -204,65 +196,19 @@ def _spread_ratio(points: np.ndarray) -> np.ndarray:
     return np.sqrt(np.maximum(lmin, 0.0) / np.maximum(lmax, 1e-300))
 
 
-def _collision_ratio(points, normals, center, d, mask) -> np.ndarray:
-    """轮廓落在 P 外的弧长比例 C = 1 - sum L_in / sum L（方案 §5.2.6，精确求交）。"""
-    hs = HalfspaceSet(normals=normals, d=d, center=center, mask=mask)
-    inside, total = segment_inside_length(points, np.roll(points, -1, axis=1), hs)
-    return 1.0 - np.maximum(inside.sum(axis=1), 0.0) / np.maximum(total.sum(axis=1), 1e-12)
+def _offsets(h: np.ndarray, mu: np.ndarray, rho_cal: float, radius: np.ndarray) -> np.ndarray:
+    """``d_j = h_j + rho_cal * r_m + mu_j`` (§4.6) -- never below ``h_j``."""
+    return h + float(rho_cal) * radius[:, None] + mu
 
 
-def _offsets(h, d_free, cut, tau):
-    """切入边 ``d_j(tau) = (1 - tau) h_j``，其余边保持 ``h_j + mu_j``。"""
-    return np.where(cut, (1.0 - tau[:, None]) * h, d_free)
-
-
-def _solve_cut_depth(points, normals, mask, h, d_free, center, radius, rng, cfg):
-    """随机初始切入边 + 逐步加边 + 对 tau 二分，使 C(tau) 命中目标（§5.2.7）。"""
-    n, m_max = h.shape
-    n_active = mask.sum(axis=1)
-    prio = np.where(mask, rng.uniform(size=(n, m_max)), np.inf)
-    order = np.argsort(prio, axis=1, kind="stable")
-    rank = np.empty_like(order)
-    np.put_along_axis(rank, order, np.broadcast_to(np.arange(m_max), (n, m_max)), axis=1)
-
-    k = np.minimum(rng.integers(cfg.min_cut_edges, cfg.max_cut_edges + 1, size=n), n_active)
-    d_min = np.maximum(cfg.min_offset_rel * radius, 1e-9)
-
-    cut = mask & (rank < k[:, None])
-    hmin = np.where(cut, h, np.inf).min(axis=1)
-    tau_max = np.clip(1.0 - d_min / np.maximum(hmin, 1e-12), 0.0, 1.0)
-    c_hi = _collision_ratio(points, normals, center, _offsets(h, d_free, cut, tau_max), mask)
-
-    # 初始切入边不足以达到目标时，逐条加边（不重新随机整套多边形）
-    while True:
-        short = (c_hi < cfg.collision_target) & (k < n_active)
-        if not np.any(short) or cfg.max_cut_edges >= m_max:
-            break
-        k = np.where(short, k + 1, k)
-        cut = mask & (rank < k[:, None])
-        hmin = np.where(cut, h, np.inf).min(axis=1)
-        tau_max = np.clip(1.0 - d_min / np.maximum(hmin, 1e-12), 0.0, 1.0)
-        c_hi = _collision_ratio(points, normals, center, _offsets(h, d_free, cut, tau_max), mask)
-        if np.all(k >= n_active):
-            break
-
-    reachable = c_hi >= cfg.collision_target
-    lo = np.zeros(n)
-    hi = tau_max
-    for _ in range(cfg.bisection_iters):
-        mid = 0.5 * (lo + hi)
-        c_mid = _collision_ratio(points, normals, center, _offsets(h, d_free, cut, mid), mask)
-        below = c_mid < cfg.collision_target
-        lo = np.where(below, mid, lo)
-        hi = np.where(below, hi, mid)
-    tau = 0.5 * (lo + hi)
-    d = _offsets(h, d_free, cut, tau)
-    return cut, tau, d, reachable, hmin
-
-
-def _reconstruct(normals: np.ndarray, d: np.ndarray, mask: np.ndarray, center: np.ndarray,
-                 tol: np.ndarray):
-    """float64 下恢复半空间交的顶点（成对求交 + 可行性 + 极角排序）。"""
+def _reconstruct(
+    normals: np.ndarray,
+    d: np.ndarray,
+    mask: np.ndarray,
+    center: np.ndarray,
+    tol: np.ndarray,
+):
+    """Vertices of the half-space intersection in float64 (pairwise + feasibility)."""
     _b, m, _ = normals.shape
     i, j = np.triu_indices(m, 1)
     aj, ak = normals[:, i, :], normals[:, j, :]
@@ -272,7 +218,7 @@ def _reconstruct(normals: np.ndarray, d: np.ndarray, mask: np.ndarray, center: n
     safe = np.where(ok, det, 1.0)
     vx = (ak[:, :, 1] * dj - aj[:, :, 1] * dk) / safe
     vy = (-ak[:, :, 0] * dj + aj[:, :, 0] * dk) / safe
-    pts = np.stack([vx, vy], axis=-1)  # 相对参考点
+    pts = np.stack([vx, vy], axis=-1)  # relative to the reference point
 
     slack = d[:, None, :] - np.einsum("bpj,bmj->bpm", pts, normals)
     feasible = ok & np.all(np.isfinite(pts), axis=2)
@@ -309,12 +255,16 @@ def generate_polygons(
     features,
     rng: np.random.Generator,
     cfg=None,
+    rho_cal: float | None = None,
 ) -> PolygonBatch:
-    """每个预测星构造一个切入它的凸多边形（批量、确定性）。"""
+    """Build one convex polygon per predicted star (§4.2-§4.6), vectorised."""
     from .config import PolygonGeneratorConfig
 
     cfg = cfg or PolygonGeneratorConfig()
-    if not cfg.deterministic_seed:  # pragma: no cover - 可复现性逃生舱
+    rho = float(cfg.rho_cal_default if rho_cal is None else rho_cal)
+    if not np.isfinite(rho) or rho < 0.0:
+        raise ValueError(f"rho_cal must be finite and >= 0, got {rho}")
+    if not cfg.deterministic_seed:  # pragma: no cover - reproducibility escape hatch
         rng = np.random.default_rng()
 
     v_all = np.asarray(star_vertices, dtype=np.float64)
@@ -336,9 +286,6 @@ def generate_polygons(
     inrad_out = np.full(n_total, np.nan)
     offset_ratio = np.full(n_total, np.nan)
     area_ratio = np.full(n_total, np.nan)
-    collision_out = np.full(n_total, np.nan)
-    tau_out = np.full(n_total, np.nan)
-    ncut_out = np.zeros(n_total, dtype=np.int64)
     pred_gauge = np.full(n_total, np.nan)
     nvert_out = np.zeros(n_total, dtype=np.int64)
     ec_out = np.zeros(n_total, dtype=np.int64)
@@ -347,16 +294,14 @@ def generate_polygons(
     valid = np.zeros(n_total, dtype=bool)
     vertices_out: list[np.ndarray] = [np.zeros((0, 2)) for _ in range(n_total)]
 
-    # ---- 触发星本身的健全性（不算构造失败，方案 §5.3）
+    # ---- sanity of the trigger star itself (not a construction failure, §5.3)
     finite = np.all(np.isfinite(v_all), axis=(1, 2))
     center0_all = v_all.mean(axis=1)
     radius_all = np.linalg.norm(v_all - center0_all[:, None, :], axis=2).max(axis=1)
     spread_all = _spread_ratio(v_all)
     trigger_valid = np.asarray(features.valid, dtype=bool) & finite
     star_geom_ok = (
-        finite
-        & (radius_all > cfg.min_radius_px)
-        & (spread_all > cfg.spread_ratio_floor)
+        finite & (radius_all > cfg.min_radius_px) & (spread_all > cfg.spread_ratio_floor)
     )
     failure[trigger_valid & ~star_geom_ok] = F_STAR_GEOM
     pending = np.nonzero(trigger_valid & star_geom_ok)[0]
@@ -367,7 +312,7 @@ def generate_polygons(
         center0 = center0_all[pending]
         radius = radius_all[pending]
 
-        # ---- 分层法向（§5.2.2）
+        # ---- stratified normals (§4.2)
         m = rng.integers(cfg.min_edges, m_max + 1, size=n_row)
         col = np.arange(m_max)[None, :]
         edge_mask = col < m[:, None]
@@ -379,7 +324,6 @@ def generate_polygons(
             + 2.0 * np.pi * col / m[:, None]
             + jitter
         )
-        # padding 列用有限哨兵推到末尾，避免 inf - inf
         phi = np.sort(np.where(edge_mask, phi, 1e6), axis=1)
         gaps = np.diff(phi[:, :m_max], axis=1)
         last_phi = np.take_along_axis(phi, (m - 1)[:, None], axis=1)[:, 0]
@@ -387,11 +331,13 @@ def generate_polygons(
         real_gaps = np.where(col[:, : m_max - 1] < (m - 1)[:, None], gaps, -np.inf)
         gap_max = np.maximum(real_gaps.max(axis=1), wrap_gap)
         gap_ok = gap_max < np.pi - cfg.normal_gap_tol
-        cos_sin = np.stack([np.cos(np.where(edge_mask, phi, 0.0)),
-                            np.sin(np.where(edge_mask, phi, 0.0))], axis=-1)
+        cos_sin = np.stack(
+            [np.cos(np.where(edge_mask, phi, 0.0)), np.sin(np.where(edge_mask, phi, 0.0))],
+            axis=-1,
+        )
         normals = np.where(edge_mask[..., None], cos_sin, 0.0)
 
-        # ---- 参考点：均值 + 受检偏移（§5.2.3）
+        # ---- reference point: star centre plus a verified offset (§4.3)
         rad = rng.uniform(0.0, cfg.center_offset_fraction, size=n_row) * radius
         ang = rng.uniform(0.0, 2.0 * np.pi, size=n_row)
         center = center0 + rad[:, None] * np.stack([np.cos(ang), np.sin(ang)], axis=1)
@@ -406,15 +352,17 @@ def generate_polygons(
         center = np.where(center_bad[:, None], center0, center)
         center_bad &= center_slack0 < 0.0
 
-        # ---- 支撑距离 + 非负随机松弛（§5.2.4）
+        # ---- support + calibrated margin + non-negative slack (§4.4, §4.6)
         rel = v - center[:, None, :]
         h = np.einsum("bkj,bmj->bkm", rel, normals).max(axis=1)  # (n_row, m_max)
-        mu = rng.uniform(cfg.slack_fraction[0], cfg.slack_fraction[1],
-                         size=(n_row, m_max)) * radius[:, None]
-        d_free = np.where(edge_mask, h + mu, h)
+        mu = (
+            rng.uniform(cfg.slack_fraction[0], cfg.slack_fraction[1], size=(n_row, m_max))
+            * radius[:, None]
+        )
+        d = np.where(edge_mask, _offsets(h, mu, rho, radius), h)
 
         support_bad = np.where(edge_mask, h <= 0.0, False).any(axis=1)
-        not_finite = ~np.isfinite(h).all(axis=1) | ~np.isfinite(d_free).all(axis=1)
+        not_finite = ~np.isfinite(h).all(axis=1) | ~np.isfinite(d).all(axis=1)
         base_bad = not_finite | (~gap_ok) | support_bad | center_bad
         failure[pending[not_finite]] = F_NAN
         failure[pending[~not_finite & ~gap_ok]] = F_GAP
@@ -424,70 +372,65 @@ def generate_polygons(
         good = ~base_bad
         if np.any(good):
             src = np.nonzero(good)[0]
-            # ---- 切入边 + tau 二分（§5.2.5 - §5.2.7）
-            cut, tau, d, reachable, hmin = _solve_cut_depth(
-                v[src], normals[src], edge_mask[src], h[src], d_free[src],
-                center[src], radius[src], rng, cfg,
-            )
             rows = pending[src]
-            failure[rows[~reachable]] = F_COLLISION
+            d_good = d[src]
+            normals_good = normals[src]
+            mask_good = edge_mask[src]
+            radius_good = radius[src]
 
-            tol = np.maximum(1e-9, 1e-7 * radius[src])
+            tol = np.maximum(1e-9, 1e-7 * radius_good)
             area, n_vert, verts_abs, feas, active, max_radius = _reconstruct(
-                normals[src], d, edge_mask[src], center[src], tol,
+                normals_good, d_good, mask_good, center[src], tol
             )
-            scene_r = radius[src]
             geom_ok = (
                 (n_vert >= 3)
                 & np.isfinite(area)
-                & (area > cfg.area_rel_floor * scene_r**2)
+                & (area > cfg.area_rel_floor * radius_good**2)
                 & (active.sum(axis=1) >= 3)
-                & (max_radius <= cfg.max_vertex_radius_fraction * scene_r)
-            )
-            collision = _collision_ratio(v[src], normals[src], center[src], d, edge_mask[src])
-            in_range = (
-                (collision >= cfg.collision_ratio_min)
-                & (collision <= cfg.collision_ratio_max)
+                & (max_radius <= cfg.max_vertex_radius_fraction * radius_good)
             )
             failure[rows[(n_vert >= 3) & ~np.isfinite(area)]] = F_NAN
             failure[rows[(n_vert >= 3) & np.isfinite(area) & ~geom_ok]] = F_DEGEN
-            failure[rows[geom_ok & ~in_range]] = F_COLLISION
+            failure[rows[(n_vert < 3)]] = F_EMPTY
 
-            keep = np.nonzero(geom_ok & in_range)[0]
-            for jj in keep:
+            hs_tmp = HalfspaceSet(
+                normals=normals_good, d=d_good, center=center[src], mask=mask_good
+            )
+            gauge = halfspace_gauge(v[src], hs_tmp).max(axis=1)
+            contained = gauge <= 1.0 + 1e-9
+            failure[rows[geom_ok & ~contained]] = F_OFFSET
+
+            keep = np.nonzero(geom_ok & contained)[0]
+            for jj in keep:  # compact index into the ``src`` subset
                 g_row = rows[jj]
                 s = src[jj]
-                normals_out[g_row] = normals[s]
-                d_out[g_row] = d[jj]
+                normals_out[g_row] = normals_good[jj]
+                d_out[g_row] = d_good[jj]
                 center_out[g_row] = center[s]
-                mask_out[g_row] = edge_mask[s]
+                mask_out[g_row] = mask_good[jj]
                 mu_out[g_row] = mu[s]
                 h_out[g_row] = h[s]
                 area_out[g_row] = area[jj]
-                inrad_out[g_row] = float(np.min(d[jj][edge_mask[s]]))
+                inrad_out[g_row] = float(np.min(d_good[jj][mask_good[jj]]))
                 nvert_out[g_row] = int(n_vert[jj])
                 ec_out[g_row] = int(active[jj].sum())
-                offset_ratio[g_row] = float(np.linalg.norm(center[s] - center0[s]) / radius[s])
+                offset_ratio[g_row] = float(
+                    np.linalg.norm(center[s] - center0[s]) / radius[s]
+                )
                 area_ratio[g_row] = float(area[jj] / radius[s] ** 2)
-                collision_out[g_row] = float(collision[jj])
-                tau_out[g_row] = float(tau[jj])
-                ncut_out[g_row] = int(cut[jj].sum())
+                pred_gauge[g_row] = float(gauge[jj])
                 n_faces_out[g_row] = int(m[s])
                 vertices_out[g_row] = verts_abs[jj][feas[jj]]
                 failure[g_row] = FAIL_OK
                 valid[g_row] = True
 
     hs = HalfspaceSet(normals=normals_out, d=d_out, center=center_out, mask=mask_out)
-    if np.any(valid):
-        idx = np.nonzero(valid)[0]
-        pred_gauge[idx] = halfspace_gauge(v_all[idx], hs.subset(idx)).max(axis=1)
-
-    batch = PolygonBatch(
+    return PolygonBatch(
         hs=hs,
         valid=valid,
         failure=failure,
         trigger_valid=trigger_valid,
-        collision_target=float(cfg.collision_target),
+        rho_cal=rho,
         mu=mu_out,
         h_pred=h_out,
         radius=radius_all,
@@ -498,15 +441,9 @@ def generate_polygons(
         n_faces=n_faces_out,
         center_offset_ratio=offset_ratio,
         area_ratio=area_ratio,
-        collision_ratio=collision_out,
-        num_cut_edges=ncut_out,
-        cut_depth_tau=tau_out,
         pred_gauge_max=pred_gauge,
         vertices=vertices_out,
     )
-    batch.collision_ratio_min = float(cfg.collision_ratio_min)
-    batch.collision_ratio_max = float(cfg.collision_ratio_max)
-    return batch
 
 
 def generate_polygon(
@@ -514,17 +451,18 @@ def generate_polygon(
     features,
     rng: np.random.Generator,
     cfg=None,
+    rho_cal: float | None = None,
 ) -> PolygonBatch:
-    """单样本包装（B = 1）。"""
+    """Single-sample wrapper (``B = 1``)."""
     v = np.asarray(star_vertices, dtype=np.float64)
     if v.ndim == 2:
         v = v[None]
     if len(features) != 1:
         raise ValueError("features batch size must be 1")
-    return generate_polygons(v, features, rng, cfg)
+    return generate_polygons(v, features, rng, cfg, rho_cal=rho_cal)
 
 
 def polygon_margin(star_vertices: np.ndarray, batch: PolygonBatch) -> np.ndarray:
-    """预测星顶点到多边形各面的最小余量（像素），用于诊断。"""
+    """Smallest per-face margin of the star vertices inside ``P`` (pixels)."""
     m = halfspace_margin(star_vertices, batch.hs)
     return m.min(axis=1) if m.ndim > 1 else m

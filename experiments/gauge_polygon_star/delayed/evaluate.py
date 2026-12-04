@@ -13,8 +13,8 @@ asks for into ``outputs/delayed_polygon_gauge_diffusion/<tag>/``:
 The report separates the three things plan §8 forbids mixing:
 
 * **theoretical safety** -- decoded Gauge < 1 and zero half-space violation;
-* **construction availability** -- trigger validity, polygon success, collision
-  target rate, every failure label;
+* **construction availability** -- trigger validity, polygon success, label
+  invertibility (Ground-Truth Gauge), every failure label;
 * **generation quality** -- shape, scale, self-intersections.
 
 No model is trained here and no Ground Truth enters the sampling path: the polygon
@@ -34,6 +34,7 @@ from ..data.dataset import load_split
 from ..diffusion.gaussian_diffusion import GaussianDiffusion
 from ..models.normalization import CoordScaler
 from ..utils import EXPERIMENT_ROOT, dump_json, python_environment, sha256_file
+from .calibration import load_calibration
 from .config import DelayedConfig, ExperimentConfig
 from .halfspace_ops import (
     gauge_map_lambda,
@@ -50,10 +51,26 @@ from .star_features import RHO, extract_star_features
 OUTPUT_ROOT = EXPERIMENT_ROOT / "outputs" / "delayed_polygon_gauge_diffusion"
 
 SAMPLE_KEYS = (
-    "x_final", "x0_raw_final", "trigger_center", "trigger_theta", "trigger_scale",
-    "trigger_residual", "raw_gauge", "raw_violation", "decoded_gauge",
-    "decoded_violation", "rel_displacement", "valid", "x0_history",
+    "x_final", "x0_raw_final", "z_final", "x_tm", "trigger_center", "theta", "scale",
+    "residual", "lambda_m", "gauge_max_m", "handoff_roundtrip", "raw_gauge",
+    "raw_violation", "decoded_gauge", "decoded_violation", "rel_displacement", "valid",
+    "x0_history",
 )
+
+
+def _trigger_step(res: dict) -> int:
+    """Column where the polygon appears (``phases`` is per sample now)."""
+    return int(np.argmax(res["phases"][0] >= 1))
+
+
+def _masked_max(values: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Row-wise max over the live faces only (padding rows are garbage)."""
+    out = np.full(values.shape[0], np.nan)
+    for i in range(values.shape[0]):
+        live = mask[i]
+        if live.any():
+            out[i] = float(np.max(values[i][live]))
+    return out
 
 
 def _stats(x: np.ndarray) -> dict:
@@ -125,6 +142,9 @@ def sample_split(
     seed: int,
     device: torch.device,
     chunk: int = 250,
+    rho_cal: float | None = None,
+    sigma_b: float | None = None,
+    n_bridge_steps: int | None = None,
 ) -> dict:
     """Batch-wise delayed sampling; returns concatenated per-step records."""
     acc: dict = {k: [] for k in SAMPLE_KEYS}
@@ -134,6 +154,7 @@ def sample_split(
         out = sample_delayed_batch(
             model, diffusion, scaler, cfg.delayed, n_samples=n, steps=steps,
             seed=seed + 1000 * start, device=device, canvas_size=cfg.canvas_size,
+            rho_cal=rho_cal, sigma_b=sigma_b, n_bridge_steps=n_bridge_steps,
         )
         for k in SAMPLE_KEYS:
             acc[k].append(getattr(out, k))
@@ -143,7 +164,7 @@ def sample_split(
         acc.setdefault("reasons", []).extend(out.reasons)
     merged = {k: np.concatenate(acc[k], axis=0) for k in SAMPLE_KEYS}
     merged["reasons"] = acc["reasons"]
-    merged["phases"] = acc["phases"][0]
+    merged["phases"] = np.concatenate(acc["phases"], axis=0)
     merged["timesteps"] = acc["timesteps"][0]
     merged["polygons"] = _merge_polygons(poly_parts)
     return merged
@@ -168,7 +189,7 @@ def _merge_polygons(parts):
         valid=np.concatenate([p.valid for p in parts]),
         failure=np.concatenate([p.failure for p in parts]),
         trigger_valid=np.concatenate([p.trigger_valid for p in parts]),
-        collision_target=parts[0].collision_target,
+        rho_cal=float(parts[0].rho_cal),
         mu=np.concatenate([p.mu for p in parts]),
         h_pred=np.concatenate([p.h_pred for p in parts]),
         radius=np.concatenate([p.radius for p in parts]),
@@ -179,13 +200,8 @@ def _merge_polygons(parts):
         n_faces=np.concatenate([p.n_faces for p in parts]),
         center_offset_ratio=np.concatenate([p.center_offset_ratio for p in parts]),
         area_ratio=np.concatenate([p.area_ratio for p in parts]),
-        collision_ratio=np.concatenate([p.collision_ratio for p in parts]),
-        num_cut_edges=np.concatenate([p.num_cut_edges for p in parts]),
-        cut_depth_tau=np.concatenate([p.cut_depth_tau for p in parts]),
         pred_gauge_max=np.concatenate([p.pred_gauge_max for p in parts]),
         vertices=[v for p in parts for v in p.vertices],
-        collision_ratio_min=parts[0].collision_ratio_min,
-        collision_ratio_max=parts[0].collision_ratio_max,
     )
 
 
@@ -198,7 +214,8 @@ def _write_per_step_csv(res: dict, sampling_dir: Path) -> None:
         for i in range(n):
             for k in range(n_trans):
                 w.writerow([
-                    i, k, int(res["timesteps"][k]), PHASE_LABELS[int(res["phases"][k])],
+                    i, k, int(res["timesteps"][k]),
+                    PHASE_LABELS[int(res["phases"][i, k])],
                     f"{res['raw_gauge'][i, k]:.10g}",
                     f"{res['raw_violation'][i, k]:.10g}",
                 ])
@@ -209,7 +226,7 @@ def _write_examples(res: dict, outdir: Path, limit: int = 8) -> list[dict]:
     ex_dir = outdir / "polygon_generation" / "examples"
     ex_dir.mkdir(parents=True, exist_ok=True)
     ok = np.nonzero(res["valid"])[0][:limit]
-    trig = int(np.argmax(res["phases"] >= 1))
+    trig = _trigger_step(res)
     records = []
     poly = res["polygons"]
     for i in ok.tolist():
@@ -223,9 +240,8 @@ def _write_examples(res: dict, outdir: Path, limit: int = 8) -> list[dict]:
             "polygon_normals": poly.hs.normals[i][poly.hs.mask[i]].tolist(),
             "polygon_d": poly.hs.d[i][poly.hs.mask[i]].tolist(),
             "polygon_edge_count": int(poly.edge_count[i]),
-            "collision_ratio": float(poly.collision_ratio[i]),
-            "cut_depth_tau": float(poly.cut_depth_tau[i]) if poly.cut_depth_tau is not None else None,
-            "num_cut_edges": int(poly.num_cut_edges[i]),
+            "rho_cal": float(poly.rho_cal),
+            "slack_px_max": float(np.max(poly.mu[i][poly.hs.mask[i]])),
             "max_gauge_at_trigger": float(poly.pred_gauge_max[i]),
             "raw_final_star": res["x0_raw_final"][i].tolist(),
             "final_star": res["x_final"][i].tolist(),
@@ -380,13 +396,20 @@ def polygon_report(res: dict, trig: int = 0) -> dict:
         "construction": summary,
         "trigger_star_valid_rate": summary["trigger_star_valid_rate"],
         "polygon_valid_rate": summary["polygon_valid_rate"],
-        "collision_target_rate": summary["collision_target_rate"],
+        "pred_containment_rate": summary["pred_containment_rate"],
         "construction_numeric_failure": summary["construction_numeric_failure"],
         "failure_histogram": poly.failure_histogram(),
-        "collision_ratio": _stats(poly.collision_ratio[ok]),
+        "rho_cal": summary["rho_cal"],
+        "slack_px": _stats(_masked_max(poly.mu, poly.hs.mask)[ok]),
         "pred_gauge_max": _stats(poly.pred_gauge_max[ok]),
-        "num_cut_edges": _stats(poly.num_cut_edges[ok].astype(np.float64)),
-        "cut_depth_tau": _stats(poly.cut_depth_tau[ok]),
+        "face_count": _stats(poly.n_faces[ok].astype(np.float64)),
+        "label_invertibility": {
+            "lambda_m": _stats(res["lambda_m"][ok]),
+            "gauge_max_at_trigger": _stats(res["gauge_max_m"][ok]),
+            "handoff_roundtrip_px": _stats(res["handoff_roundtrip"][ok]),
+            "relative_displacement": _stats(res["rel_displacement"][ok]),
+            "decoder_relative_displacement": _stats(res["rel_displacement"][ok]),
+        },
         "decoded_max_gauge": _stats(res["decoded_gauge"][ok]),
         "numeric_anomalies": int(np.sum(~np.isfinite(res["x_final"]))),
         "source": "predicted_clean_star (no map, no obstacle data, no ground truth)",
@@ -400,21 +423,25 @@ def _write_per_sample_polygon_csv(res: dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow(["sample", "valid", "trigger_valid", "rows_drawn", "edge_count",
-                    "num_cut_edges", "cut_depth_tau", "center_offset_ratio", "collision_ratio",
+        w.writerow(["sample", "valid", "trigger_valid", "faces", "edge_count",
+                    "rho_cal", "slack_px_max", "center_offset_ratio",
                     "pred_gauge_max", "area_ratio", "area_px2", "inradius_px",
+                    "lambda_m", "gauge_max_at_trigger", "handoff_roundtrip_px",
                     "decoded_max_gauge", "decoded_max_violation", "failure", "reason"])
         for i in range(len(poly)):
             w.writerow([
                 i, int(poly.valid[i]),
                 int(poly.trigger_valid[i]) if poly.trigger_valid is not None else -1,
                 int(poly.n_faces[i]) if poly.n_faces is not None else -1,
-                int(poly.edge_count[i]), int(poly.num_cut_edges[i]),
-                f"{_nanmed(poly.cut_depth_tau[i]) if poly.cut_depth_tau is not None else float('nan'):.10g}",
+                int(poly.edge_count[i]), f"{float(poly.rho_cal):.10g}",
+                f"{_nanmed(float(np.max(poly.mu[i][poly.hs.mask[i]]))):.10g}",
                 f"{_nanmed(poly.center_offset_ratio[i]) if poly.center_offset_ratio is not None else float('nan'):.10g}",
-                f"{poly.collision_ratio[i]:.10g}", f"{poly.pred_gauge_max[i]:.10g}",
+                f"{poly.pred_gauge_max[i]:.10g}",
                 f"{_nanmed(poly.area_ratio[i]) if poly.area_ratio is not None else float('nan'):.10g}",
                 f"{poly.area[i]:.10g}", f"{poly.inradius[i]:.10g}",
+                f"{_nanmed(res['lambda_m'][i]):.10g}",
+                f"{_nanmed(res['gauge_max_m'][i]):.10g}",
+                f"{_nanmed(res['handoff_roundtrip'][i]):.10g}",
                 f"{_nanmed(res['decoded_gauge'][i]):.10g}",
                 f"{_nanmed(res['decoded_violation'][i]):.10g}",
                 FAIL_LABELS[int(poly.failure[i])], res["reasons"][i],
@@ -432,8 +459,8 @@ def make_plots(res: dict, outdir: Path, dataset_dir: Path, split_name: str) -> l
     written: list[str] = []
     ok = res["valid"]
     idx = np.nonzero(ok)[0]
-    trig = int(np.argmax(res["phases"] >= 1))
-    steps = np.arange(len(res["phases"]))
+    trig = _trigger_step(res)
+    steps = np.arange(res["raw_gauge"].shape[1])
     if idx.size == 0:  # pragma: no cover - only if every trigger prediction failed
         return written
 
@@ -469,15 +496,24 @@ def make_plots(res: dict, outdir: Path, dataset_dir: Path, split_name: str) -> l
     written.append("raw_vs_decoded_gauge.png")
 
     fig, ax = plt.subplots(figsize=(6, 4))
-    ax.hist(res["polygons"].collision_ratio[ok], bins=30, color="tab:blue")
-    ax.axvline(res["polygons"].collision_target, color="k", ls=":", label="target C*")
-    ax.set_xlabel("collision ratio C = length(Gamma \\ P) / length(Gamma)")
-    ax.set_title("Collision ratio of the constructed polygons")
+    ax.hist(res["lambda_m"][idx], bins=30, color="tab:blue")
+    ax.set_xlabel("hand-off multiplier lambda_m")
+    ax.set_title("Adaptive multiplier: lam_m = max(floor, 21 G_m + delta)")
+    fig.tight_layout()
+    fig.savefig(plot_dir / "lambda_m_hist.png", dpi=150)
+    plt.close(fig)
+    written.append("lambda_m_hist.png")
+
+    fig, ax = plt.subplots(figsize=(6, 4))
+    ax.hist(res["gauge_max_m"][idx], bins=30, color="tab:purple")
+    ax.axvline(1.0, color="r", lw=0.9, ls=":", label="P boundary")
+    ax.set_xlabel("G_m = max_i g_{P_m}(x_tm,i)")
+    ax.set_title("Gauge of the noisy state at the trigger")
     ax.legend(fontsize=8)
     fig.tight_layout()
-    fig.savefig(plot_dir / "collision_ratio_hist.png", dpi=150)
+    fig.savefig(plot_dir / "gauge_max_at_trigger_hist.png", dpi=150)
     plt.close(fig)
-    written.append("collision_ratio_hist.png")
+    written.append("gauge_max_at_trigger_hist.png")
 
     fig, ax = plt.subplots(figsize=(6, 4))
     viol = res["decoded_violation"][idx]
@@ -515,7 +551,7 @@ def make_plots(res: dict, outdir: Path, dataset_dir: Path, split_name: str) -> l
                 ax.set_title(title, fontsize=7)
                 ax.tick_params(labelsize=6)
         fig.suptitle("The polygon constrains the OUTPUT, not the raw prediction "
-                     f"(C={poly.collision_ratio[pick[0]]:.2f})", fontsize=9)
+                     f"(lambda_m={res['lambda_m'][pick[0]]:.2f})", fontsize=9)
         fig.tight_layout()
         fig.savefig(plot_dir / "examples.png", dpi=150)
         plt.close(fig)
@@ -554,6 +590,11 @@ def main(argv=None) -> int:
     ap.add_argument("--device", default="auto")
     ap.add_argument("--outdir", default=None)
     ap.add_argument("--tag", default=None)
+    ap.add_argument("--calibration", default=None,
+                    help="calibration.json from the roster calibration (rho_cal, sigma_b)")
+    ap.add_argument("--rho-cal", type=float, default=None, help="override rho_cal (px)")
+    ap.add_argument("--sigma-b", type=float, default=None, help="override bridge noise scale")
+    ap.add_argument("--bridge-steps", type=int, default=None, help="Heun steps")
     args = ap.parse_args(argv)
 
     device = torch.device(args.device if args.device != "auto"
@@ -569,22 +610,34 @@ def main(argv=None) -> int:
         abar_min=float(cfg.diffusion.get("abar_min", 1e-3)),
     ).to(device)
 
-    print(f"[eval] checkpoint={args.checkpoint} split={args.split} n={args.n} steps={steps}")
-    res = sample_split(model, diffusion, scaler, cfg, args.n, steps, args.seed, device)
+    calibration = load_calibration(args.calibration) if args.calibration else None
+    rho_cal = args.rho_cal if args.rho_cal is not None else (
+        calibration.rho_cal if calibration else None)
+    sigma_b = args.sigma_b if args.sigma_b is not None else (
+        calibration.sigma_b if calibration else None)
+    print(f"[eval] checkpoint={args.checkpoint} split={args.split} n={args.n} steps={steps} "
+          f"rho_cal={rho_cal} sigma_b={sigma_b}")
+    res = sample_split(model, diffusion, scaler, cfg, args.n, steps, args.seed, device,
+                       rho_cal=rho_cal, sigma_b=sigma_b, n_bridge_steps=args.bridge_steps)
     print(f"[eval] valid {int(res['valid'].sum())}/{len(res['valid'])}  "
           f"failure histogram {res['polygons'].failure_histogram()}")
 
     _write_per_step_csv(res, outdir / "sampling")
-    trig_idx = int(np.argmax(res["phases"] >= 1))
+    trig_idx = _trigger_step(res)
     np.savez_compressed(
         outdir / "sampling" / "generated_samples.npz",
         x_final=res["x_final"],
         x0_raw_final=res["x0_raw_final"],
         x0_at_trigger=res["x0_history"][:, trig_idx],
         trigger_center=res["trigger_center"],
-        trigger_theta=res["trigger_theta"],
-        trigger_scale=res["trigger_scale"],
-        trigger_residual=res["trigger_residual"],
+        trigger_theta=res["theta"],
+        trigger_scale=res["scale"],
+        trigger_residual=res["residual"],
+        lambda_m=res["lambda_m"],
+        gauge_max_m=res["gauge_max_m"],
+        handoff_roundtrip=res["handoff_roundtrip"],
+        z_final=res["z_final"],
+        x_tm=res["x_tm"],
         raw_gauge=res["raw_gauge"],
         raw_violation=res["raw_violation"],
         decoded_gauge=res["decoded_gauge"],
@@ -614,11 +667,11 @@ def main(argv=None) -> int:
 
     ok = res["valid"]
     steps_summary = []
-    for k in range(len(res["phases"])):
+    for k in range(len(res["timesteps"])):
         steps_summary.append({
             "step": k,
             "timestep": int(res["timesteps"][k]),
-            "phase": PHASE_LABELS[int(res["phases"][k])],
+            "phase": PHASE_LABELS[int(res["phases"][0, k])],
             "raw_gauge_median": _nanmed(res["raw_gauge"][ok, k]),
             "raw_violation_median": _nanmed(res["raw_violation"][ok, k]),
         })
@@ -635,6 +688,10 @@ def main(argv=None) -> int:
         "n_samples": int(args.n),
         "ddim_steps": steps,
         "seed": int(args.seed),
+        "calibration": calibration.as_dict() if calibration else None,
+        "rho_cal": rho_cal,
+        "sigma_b": sigma_b,
+        "bridge_steps": int(args.bridge_steps or cfg.delayed.bridge.n_steps),
         "trigger_timestep": int(cfg.delayed.trigger_timestep),
         "trigger_step_index": trig_idx,
         "trigger_timestep_actual": int(res["timesteps"][trig_idx]),
@@ -649,7 +706,7 @@ def main(argv=None) -> int:
         "scaler": scaler.to_dict(),
         "environment": python_environment(),
         "per_step_summary": steps_summary,
-        "phase_layout": [PHASE_LABELS[int(p)] for p in res["phases"]],
+        "phase_layout": [PHASE_LABELS[int(p)] for p in res["phases"][0]],
     }
     dump_json(manifest, outdir / "experiment_manifest.json")
     dump_json({

@@ -31,9 +31,18 @@ from matplotlib.animation import FuncAnimation, PillowWriter
 from ..diffusion.gaussian_diffusion import GaussianDiffusion
 from ..utils import EXPERIMENT_ROOT
 from .evaluate import load_delayed_checkpoint
-from .halfspace_ops import halfspace_gauge, halfspace_violation
+from .halfspace_ops import halfspace_gauge
 from .sampling import PHASE_LABELS
-from .visualize import COL_DEC, COL_NOISE, COL_POLY, COL_RAW, COL_TRIGGER, capture, _close
+from .visualize import (
+    COL_DEC,
+    COL_NOISE,
+    COL_POLY,
+    COL_RAW,
+    COL_TRIGGER,
+    _calibration_values,
+    _close,
+    capture,
+)
 
 OUTPUT_ROOT = EXPERIMENT_ROOT / "outputs" / "delayed_polygon_gauge_diffusion"
 CANVAS = 128.0
@@ -84,7 +93,7 @@ def figure_grid(rp, scaler, picks: list[int], steps: list[int], path: Path,
         box = _bbox(b, k)
         for col, step in enumerate(steps):
             ax = axes[row, col]
-            has_poly = b.phases[step] >= 1
+            has_poly = b.phases[k, step] >= 1
             if has_poly:
                 ax.plot(_close(b.polygons.vertices[k])[:, 0], _close(b.polygons.vertices[k])[:, 1],
                         "-", color=COL_POLY, lw=1.5)
@@ -94,7 +103,7 @@ def figure_grid(rp, scaler, picks: list[int], steps: list[int], path: Path,
             x_t = scaler.denorm(rp.states[k, step].reshape(10, 2))
             ax.scatter(x_t[:, 0], x_t[:, 1], s=4, color=COL_NOISE, zorder=1)
             _star(ax, b.x0_history[k, step], COL_RAW, "raw Z0_hat", lw=1.0)
-            phase = PHASE_LABELS[int(b.phases[step])]
+            phase = PHASE_LABELS[int(b.phases[k, step])]
             g = b.raw_gauge[k, step]
             note = f"g_raw={g:.2f}" if np.isfinite(g) else "no polygon yet"
             ax.set_title(f"step {step}  t={int(b.timesteps[step])}  [{phase}]\n{note}",
@@ -123,10 +132,9 @@ def figure_grid(rp, scaler, picks: list[int], steps: list[int], path: Path,
             if row == 0:
                 ax.legend(fontsize=5, loc="upper left", frameon=False)
         axes[row, 0].set_ylabel(
-            f"sample {k}\nC={b.polygons.collision_ratio[k]:.2f}, "
-            f"τ={b.polygons.cut_depth_tau[k]:.2f}\n"
-            f"{int(b.polygons.num_cut_edges[k])} cut edge(s), "
-            f"{int(b.polygons.n_faces[k])} edges",
+            f"sample {k}\nlam_m={b.lambda_m[k]:.2f}, "
+            f"G_m={b.gauge_max_m[k]:.2f}\n"
+            f"{int(b.polygons.n_faces[k])} faces, frozen P",
             fontsize=6.5,
         )
     fig.suptitle(
@@ -150,7 +158,7 @@ def figure_zoom(rp, scaler, k: int, steps: list[int], path: Path) -> None:
     for ax, step in zip(axes, steps):
         # the polygon only exists from the trigger step on: before it both
         # conditions are Null tokens, so drawing P there would be a lie
-        if b.phases[step] >= 1:
+        if b.phases[k, step] >= 1:
             ax.plot(_close(verts)[:, 0], _close(verts)[:, 1], "-", color=COL_POLY, lw=1.6)
             ax.fill(_close(verts)[:, 0], _close(verts)[:, 1], color=COL_POLY, alpha=0.05)
             ax.scatter(*b.polygons.hs.center[k], marker="+", s=60, color="tab:green",
@@ -161,7 +169,7 @@ def figure_zoom(rp, scaler, k: int, steps: list[int], path: Path) -> None:
         if step == rp.n_steps - 1 and np.isfinite(b.x_final[k]).all():
             _star(ax, b.x_final[k], COL_DEC, "decoded D_P(Z0_hat)", lw=1.4, ms=3.2)
         g = b.raw_gauge[k, step]
-        ax.set_title(f"step {step}  t={int(b.timesteps[step])}  [{PHASE_LABELS[int(b.phases[step])]}]\n"
+        ax.set_title(f"step {step}  t={int(b.timesteps[step])}  [{PHASE_LABELS[int(b.phases[k, step])]}]\n"
                      f"{'g_raw=%.2f' % g if np.isfinite(g) else 'no polygon yet'}",
                      fontsize=8)
         ax.set_xlim(box[0], box[1])
@@ -170,7 +178,7 @@ def figure_zoom(rp, scaler, k: int, steps: list[int], path: Path) -> None:
         ax.tick_params(labelsize=6)
     axes[0].legend(fontsize=6, loc="upper left", frameon=False)
     fig.suptitle(f"sample {k}: key steps enlarged around the frozen polygon "
-                 f"(C={b.polygons.collision_ratio[k]:.2f}, "
+                 f"(lambda_m={b.lambda_m[k]:.2f}, "
                  f"|P|={len(verts)} vertices)", fontsize=9)
     fig.tight_layout(rect=(0, 0, 1, 0.92))
     fig.savefig(path, dpi=160)
@@ -224,7 +232,7 @@ def animation_steps(rp, scaler, k: int, path: Path, fps: int = 6) -> None:
 
     def draw(i):
         ax.clear()
-        has_poly = b.phases[i] >= 1
+        has_poly = b.phases[k, i] >= 1
         if has_poly:
             verts = b.polygons.vertices[k]
             ax.plot(_close(verts)[:, 0], _close(verts)[:, 1], "-", color=COL_POLY, lw=1.5)
@@ -241,7 +249,7 @@ def animation_steps(rp, scaler, k: int, path: Path, fps: int = 6) -> None:
         ax.set_aspect("equal")
         ax.tick_params(labelsize=6)
         ax.set_title(f"sample {k}  step {i}/{rp.n_steps - 1}  t={int(b.timesteps[i])}  "
-                     f"[{PHASE_LABELS[int(b.phases[i])]}]\n"
+                     f"[{PHASE_LABELS[int(b.phases[k, i])]}]\n"
                      f"{'g_raw=%.2f' % g if np.isfinite(g) else 'no polygon yet'}",
                      fontsize=8, color=COL_TRIGGER if i == rp.trig else "black")
         ax.legend(fontsize=6, loc="upper left", frameon=False)
@@ -261,6 +269,8 @@ def main(argv=None) -> int:
     ap.add_argument("--device", default="auto")
     ap.add_argument("--outdir", default=None)
     ap.add_argument("--no-gif", action="store_true")
+    ap.add_argument("--calibration", default=None)
+    ap.add_argument("--bridge-steps", type=int, default=None)
     args = ap.parse_args(argv)
 
     device = torch.device(args.device if args.device != "auto"
@@ -275,7 +285,9 @@ def main(argv=None) -> int:
     outdir = Path(args.outdir) if args.outdir else OUTPUT_ROOT / "eval_test_v2" / "preview"
     outdir.mkdir(parents=True, exist_ok=True)
 
-    rp = capture(model, diffusion, scaler, cfg, args.n, args.seed, device, args.steps)
+    rho_cal, sigma_b = _calibration_values(args.calibration)
+    rp = capture(model, diffusion, scaler, cfg, args.n, args.seed, device, args.steps,
+                 rho_cal=rho_cal, sigma_b=sigma_b, n_bridge_steps=args.bridge_steps)
     ok = np.nonzero(rp.batch.valid)[0]
     picks = ok[: args.rows].tolist()
     print(f"[preview] valid {ok.size}/{args.n}; grid rows {picks}")
@@ -296,7 +308,7 @@ def main(argv=None) -> int:
     for k in picks:
         g = rp.batch.raw_gauge[k]
         trace = "  ".join(
-            f"step{i}/{PHASE_LABELS[int(rp.batch.phases[i])][:3]}/"
+            f"step{i}/{PHASE_LABELS[int(rp.batch.phases[k, i])][:3]}/"
             f"{'--' if not np.isfinite(g[i]) else f'{g[i]:.2f}'}"
             for i in sorted(set(steps) | {rp.n_steps - 1})
         )

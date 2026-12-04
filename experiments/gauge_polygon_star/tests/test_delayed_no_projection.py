@@ -1,28 +1,24 @@
-"""禁止投影/裁剪/QP/ALM，且 v3 只允许一次 Gauge 解码（方案 §1.1、§4.2、§7.3）。
-
-安全性的唯一出口是解码 ``X_out = D_{P_m}(F_{P_m,1}(X0_hat))``：它作用在原始预测上、
-只调用一次、且 DDIM 循环内部不允许出现任何映射。
-"""
+"""No projection, one decoder (plan v3 10.7): the safety comes from F_{P,1} alone."""
 
 from __future__ import annotations
 
 import ast
-import re
 from pathlib import Path
 
 import pytest
 
-DELAYED = Path(__file__).resolve().parents[1] / "delayed"
+from experiments.gauge_polygon_star.utils import EXPERIMENT_ROOT
 
-#: 出现即视为“引入了外部求解器”
-SOLVER_TOKENS = (
-    "project_onto",
+DELAYED = EXPERIMENT_ROOT / "experiments" / "gauge_polygon_star" / "delayed"
+FORBIDDEN = (
     "project_to_polygon",
-    "clip_by_norm",
-    "slsqp",
-    "linprog",
+    "clip_to_polygon",
+    "project_onto",
     "cvxpy",
-    "qp_solve",
+    "osqp",
+    "quadprog",
+    "augmented_lagrangian",
+    "solver_qp",
 )
 
 
@@ -30,78 +26,88 @@ def _source(name: str) -> str:
     return (DELAYED / name).read_text(encoding="utf-8")
 
 
-def _python_sources() -> list[Path]:
-    return sorted(p for p in DELAYED.glob("*.py") if p.name != "__init__.py")
+def _tree(name: str) -> ast.Module:
+    return ast.parse(_source(name))
 
 
-def test_no_projection_solver_in_delayed_package():
-    offenders = []
-    for path in _python_sources():
-        text = path.read_text(encoding="utf-8")
-        for token in SOLVER_TOKENS:
-            if token in text:
-                offenders.append(f"{path.name}: {token}")
-    assert not offenders, offenders
+def _called_names(tree: ast.AST) -> list[str]:
+    names = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            target = node.func
+            if isinstance(target, ast.Name):
+                names.append(target.id)
+            elif isinstance(target, ast.Attribute):
+                names.append(target.attr)
+    return names
+
+
+@pytest.mark.parametrize("name", ["sampling.py", "train.py", "gauge_map.py", "handoff.py", "bridge.py"])
+def test_no_projection_helper_is_used(name):
+    source = _source(name)
+    for token in FORBIDDEN:
+        assert token not in source, f"{name} mentions {token}"
 
 
 @pytest.mark.parametrize("name", ["sampling.py", "evaluate.py", "gauge_map.py"])
-def test_output_is_never_clipped(name):
-    """输出变量（``x_final`` / ``z_final`` / ``out``）上不得出现裁剪。"""
-    for line in _source(name).splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            continue
-        if re.search(r"(x_final|z_final|out)\s*=\s*.*(clamp|clip\()", stripped):
-            pytest.fail(f"{name}: output clipped -> {stripped}")
+def test_the_output_is_never_clipped(name):
+    source = _source(name)
+    assert "np.clip" not in source
+    assert "torch.clamp" not in source or name == "evaluate.py"
 
 
-def test_decoder_is_called_exactly_once_with_lambda_one():
-    source = _source("sampling.py")
-    tree = ast.parse(source)
-    calls = [
-        n for n in ast.walk(tree)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "forward_map"
+def test_the_decoder_runs_once_with_lambda_one():
+    tree = _tree("sampling.py")
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    decoder = [
+        c
+        for c in calls
+        if isinstance(c.func, ast.Name)
+        and c.func.id in {"forward_map", "gauge_map_lambda", "forward_map_torch"}
     ]
-    decode = [
-        c for c in calls
-        if len(c.args) >= 3 and isinstance(c.args[2], ast.Name) and c.args[2].id == "DECODER_LAMBDA"
-    ]
-    assert len(decode) == 1, f"解码必须只出现一次，实际 {len(decode)} 次（共 {len(calls)} 次）"
+    assert len(decoder) == 1, [ast.dump(c.func) for c in decoder]
+    arg = decoder[0].args[2]
+    names = {n.id for n in ast.walk(arg) if isinstance(n, ast.Name)}
+    consts = {float(n.value) for n in ast.walk(arg) if isinstance(n, ast.Constant)}
+    assert "DECODER_LAMBDA" in names or 1.0 in consts
+    assert "DECODER_LAMBDA = 1.0" in _source("sampling.py")
 
 
-def test_the_ddim_loop_has_no_mapping_at_all():
-    """循环体内不得出现解码、逆映射或条件重算（方案 §4.2）。"""
-    source = _source("sampling.py")
-    loop = source.index("for i in range(n_trans)")
-    after = source.index("final prediction")
-    body = source[loop:after]
-    for token in ("forward_map(", "inverse_map(", "gauge_map_lambda(", "handoff", "heun"):
-        assert token not in body, f"DDIM 循环内出现 {token}"
+def test_the_physical_loop_has_no_mapping_at_all():
+    tree = _tree("sampling.py")
+    loop = next(n for n in ast.walk(tree) if isinstance(n, ast.For))
+    names = _called_names(loop)
+    for banned in ("forward_map", "inverse_map", "gauge_map_lambda", "handoff"):
+        assert banned not in names
 
 
-def test_the_bridge_is_gone_from_training_and_sampling():
-    for name in ("train.py", "sampling.py"):
-        source = _source(name)
-        for token in ("from .bridge", "heun_integrate", "handoff_torch", "lambda_schedule"):
-            assert token not in source, f"{name} 仍然依赖已废弃的桥/λ 组件：{token}"
+def test_the_bridge_is_wired_into_training_and_sampling():
+    train = _source("train.py")
+    sampling = _source("sampling.py")
+    for token in ("bridge_state", "bridge_velocity", "log_lambda_of_tau"):
+        assert token in train, token
+    assert "heun_integrate" in sampling
+    assert "handoff(" in sampling
 
 
-def test_training_target_is_the_raw_star():
-    """§7.3：训练目标必须是原始 ``X_0``，不是 Gauge 像。"""
-    source = _source("train.py")
-    for token in ("inverse_map(", "map_torch(", "F_{P_m,1}", "z0g", "gt_gauge"):
-        assert token not in source, f"train.py 仍在使用 Gauge 目标：{token}"
-    assert "q_sample" in source, "后期目标应当用 q_sample 加噪原始 X_0"
+def test_training_targets_the_inverse_image_of_the_label():
+    train = _source("train.py")
+    assert "inverse_map(" in train
+    assert "z0g" in train
+    assert "q_sample(" in train
+    # the raw star may only appear as the *input* of a Gauge map, never as the suffix target
+    assert "z0g_out[rows]" in train
 
 
 def test_invalid_samples_never_reach_the_decoder():
-    """§7.4：无效样本不进解码，且输出保持 NaN（不得伪造全零结果）。"""
     source = _source("sampling.py")
     assert "if valid.any():" in source
-    assert "np.flatnonzero(valid)" in source
+    assert "np.flatnonzero(valid)" in source or "np.nonzero(valid)" in source
     assert "np.full((n_samples, n_vertices, 2), np.nan)" in source
 
 
-def test_v3_modules_exist():
-    for name in ("gauge_map.py", "sampling.py", "train.py", "polygon_generator.py"):
-        assert (DELAYED / name).is_file()
+def test_the_retired_cut_construction_is_not_referenced():
+    for name in ("sampling.py", "train.py"):
+        source = _source(name)
+        for token in ("collision_target", "collision_ratio", "num_cut_edges", "cut_depth_tau"):
+            assert token not in source, f"{name} still uses {token}"

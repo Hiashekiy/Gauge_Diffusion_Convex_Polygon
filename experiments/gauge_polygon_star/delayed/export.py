@@ -22,13 +22,14 @@ from ..utils import EXPERIMENT_ROOT, dump_json, git_sha, python_environment, sha
 
 OUTPUT = EXPERIMENT_ROOT / "outputs" / "delayed_polygon_gauge_diffusion"
 RESULTS = (EXPERIMENT_ROOT / "results" / "delayed_polygon_gauge_diffusion"
-           / "deterministic_construction")
+           / "v3_gauge_bridge")
 
 FIGURES = {
     "figures/raw_vs_decoded_gauge.png": "evaluation/plots/raw_vs_decoded_gauge.png",
     "figures/raw_gauge_trace.png": "evaluation/plots/raw_gauge_trace.png",
     "figures/examples.png": "evaluation/plots/examples.png",
-    "figures/collision_ratio_hist.png": "evaluation/plots/collision_ratio_hist.png",
+    "figures/lambda_m_hist.png": "evaluation/plots/lambda_m_hist.png",
+    "figures/gauge_max_at_trigger_hist.png": "evaluation/plots/gauge_max_at_trigger_hist.png",
     "figures/decoded_violation_hist.png": "evaluation/plots/decoded_violation_hist.png",
     "figures/shape_distributions.png": "evaluation/plots/shape_distributions.png",
     "figures/predictions_grid.png": "preview/predictions_grid.png",
@@ -61,7 +62,7 @@ def main(argv=None) -> int:
         ("config/delayed_polygon_gauge.yaml", "configs/delayed_polygon_gauge.yaml"),
         ("training/summary.json", f"{run}/summary.json"),
         ("training/history.json", f"{run}/history.json"),
-        ("training/loss_pre_post.json", f"{run}/loss_pre_post.json"),
+        ("training/loss_pre_bridge.json", f"{run}/loss_pre_bridge.json"),
         ("training/polygon_generation_report.json", f"{run}/polygon_generation_report.json"),
         ("polygon_generation/polygon_generation_report.json",
          f"{ev}/polygon_generation/polygon_generation_report.json"),
@@ -75,8 +76,9 @@ def main(argv=None) -> int:
 
     index = {
         "git_sha": git_sha(),
-        "note": ("delayed polygon-conditioned Gauge diffusion, deterministic support-distance "
-                 "polygon construction, single final Gauge decode"),
+        "note": ("delayed Gauge diffusion v3: physical DDPM in front, polygon built from the "
+                 "prediction at t_m, exact hand-off into F^{-1}_{P_m,lam_m}, time-varying "
+                 "conditional Gauge bridge (Heun), single final decode F_{P_m,1}"),
         "run_dir": run,
         "eval_dir": ev,
         "environment": python_environment(),

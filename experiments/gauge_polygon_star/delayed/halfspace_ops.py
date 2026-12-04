@@ -91,6 +91,24 @@ class HalfspaceSet:
     def subset(self, idx: np.ndarray) -> "HalfspaceSet":
         return HalfspaceSet(self.normals[idx], self.d[idx], self.center[idx], self.mask[idx])
 
+    def to_normalized(self, std: np.ndarray, mean: np.ndarray) -> "HalfspaceSet":
+        """Same polygon expressed in per-axis standardised coordinates.
+
+        With ``x_px = std * x_n + mean`` the face ``a^T (x_px - c_px) <= d``
+        becomes ``a_n^T (x_n - c_n) <= d_n`` for ``s = ||a * std||``,
+        ``a_n = (a * std)/s``, ``d_n = d/s``: the hyperplane set *and* the Gauge
+        value ``a^T v / d`` are unchanged, so ``g_P`` and every safety statement
+        are identical in both coordinate systems.
+        """
+        std = np.asarray(std, dtype=np.float64).reshape(1, 2)
+        mean = np.asarray(mean, dtype=np.float64).reshape(1, 2)
+        scale = np.linalg.norm(self.normals * std[:, None, :], axis=-1)  # (B, M)
+        safe = np.where(self.mask & (scale > 0.0), scale, 1.0)
+        normals = np.where(self.mask[..., None], self.normals * std[:, None, :] / safe[..., None], 0.0)
+        d = np.where(self.mask, self.d / safe, self.d)
+        center = (self.center - mean) / std
+        return HalfspaceSet(normals=normals, d=d, center=center, mask=self.mask)
+
     def to_gauge(self, i: int = 0):
         """Existing :class:`Gauge` object for polygon ``i`` (lam = 1 cross-check)."""
         from ..geometry.gauge import Gauge

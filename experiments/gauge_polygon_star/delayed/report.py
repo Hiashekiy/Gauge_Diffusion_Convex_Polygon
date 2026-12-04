@@ -74,18 +74,18 @@ def _table(rows: list[dict], cols: list[tuple[str, str]]) -> list[str]:
 def build(run_dir: Path, eval_dir: Path, out_path: Path) -> str:
     summary = _load(run_dir / "summary.json", {})
     history = _load(run_dir / "history.json", [])
-    if history and not (run_dir / "loss_pre_post.json").exists():
+    if history and not (run_dir / "loss_pre_bridge.json").exists():
         dump_json({
-            "note": "L = L_pre + L_post, each normalised by its own valid sample count; "
-                    "both phases target the raw latent Z0",
+            "note": "L = L_pre + omega_b * L_bridge; the pre head targets the physical X_0, "
+                    "the bridge head targets z_0^G = F^{-1}_{P_m,1}(X_0^gt)",
             "epoch": [h.get("epoch") for h in history],
             "loss_pre": [h.get("loss_pre") for h in history],
-            "loss_post": [h.get("loss_post") for h in history],
+            "loss_bridge": [h.get("loss_bridge") for h in history],
             "val_pre": [h.get("val_pre") for h in history],
-            "val_post": [h.get("val_post") for h in history],
-            "n_post_samples": [h.get("n_post") for h in history],
+            "val_bridge": [h.get("val_bridge") for h in history],
+            "n_bridge_samples": [h.get("n_bridge") for h in history],
             "bank_valid_fraction": [h.get("bank_valid_fraction") for h in history],
-        }, run_dir / "loss_pre_post.json")
+        }, run_dir / "loss_pre_bridge.json")
     poly_train = _load(run_dir / "polygon_generation_report.json", {})
     manifest = _load(eval_dir / "experiment_manifest.json", {})
     ckpt_info = _load(eval_dir / "checkpoint_info.json", {})
@@ -191,17 +191,18 @@ def build(run_dir: Path, eval_dir: Path, out_path: Path) -> str:
     L.append("## 2. 训练—推理一致性")
     L.append("")
     L.extend(_table([
-        {"项": "训练目标（t > t_m）", "值": "原始 Z0（Null 条件）"},
-        {"项": "训练目标（t ≤ t_m）", "值": "原始 Z0（冻结的 S_m, P_m 条件）"},
-        {"项": "网络输出语义", "值": "未解码的潜变量 Z0_hat"},
-        {"项": "DDIM 状态更新", "值": "原始 (Z0_hat, eps)，无 Gauge 反馈"},
-        {"项": "最终输出", "值": "X_out = D_{P_m}(Z0_hat)，λ=1，只调用一次"},
-        {"项": "训练目标是否调用映射", "值": "否（源码中断言）"},
-        {"项": "解码器配置", "值": manifest.get("decoder", "")},
+        {"项": "训练目标（t > t_m，前期头）", "值": "物理 X_0（Null 条件）"},
+        {"项": "训练目标（t ≤ t_m，桥头）",
+         "值": "z_0^G = F^{-1}_{P_m,1}(X_0^gt)（Gauge 坐标）"},
+        {"项": "桥头输出语义", "值": "速度 v(z_tau, tau, log λ(tau), S_m, G_m)"},
+        {"项": "坐标切换", "值": "x_tm --F^{-1}_{P_m,λ_m}--> z_m，往返误差 ≤ 1e-9 px"},
+        {"项": "桥积分", "值": "Heun（20 步，端点精确）"},
+        {"项": "最终输出", "值": "X_out = F_{P_m,1}(z_1)，λ=1，只调用一次"},
+        {"项": "训练目标是否用标签", "值": "是（逆映射，需 GT Gauge ≤ γ_target）"},
         {"项": "最佳 epoch / 最后 epoch",
          "值": f"{best} / {last_row.get('epoch')}"},
-        {"项": "验证损失 L_pre / L_post（最佳 epoch）",
-         "值": f"{_f(best_row.get('val_pre'))} / {_f(best_row.get('val_post'))}"},
+        {"项": "验证损失 L_pre / L_bridge（最佳 epoch）",
+         "值": f"{_f(best_row.get('val_pre'))} / {_f(best_row.get('val_bridge'))}"},
         {"项": "参数量 / 训练轮数 / 每 epoch 秒",
          "值": f"{summary.get('params_total')} / {summary.get('epochs_run')} / "
                 f"{_f(summary.get('seconds_per_epoch'), 3)}"},
@@ -211,10 +212,13 @@ def build(run_dir: Path, eval_dir: Path, out_path: Path) -> str:
     # ---------------------------------------------------------------- 3
     L.append("## 3. 几何构造可用性（新版确定性构造器）")
     L.append("")
-    L.append("构造器流程：分层法向量（`m ∈ {5..10}`，`|ξ_j| ≤ 0.2π/m`，循环最大角间隔 < π）→")
+    L.append("构造器流程（§4）：分层法向量（`m ∈ {5..10}`，循环最大角间隔 < π）→")
     L.append("参考点 `c = c0 + ρ r u`（`ρ ≤ 0.08`，越界则折半、最终回退 `c0`）→")
-    L.append("支撑距离 `h_j = max_i a_j^T(p_i - c)` → 让空 `h_j + μ_j` / 切入 `(1-τ) h_j` →")
-    L.append("精确线段—半空间区间求交得 `C(τ)` → 对 `τ` 二分求 `C = C*` → float64 恢复顶点并逐项验证。")
+    L.append("支撑距离 `h_j = max_i a_j^T(p_i - c)` → 统一余量 `d_j = h_j + rho_cal·r + μ_j`"
+             "（`μ_j ≥ 0` 非负松弛）→ float64 恢复顶点并逐项验证。")
+    L.append("")
+    L.append("本方案**不切入**五角星：切入会让训练标签 `X_0^gt` 落出 `P_m`，与「标签必须可逆编码」"
+             "冲突（§4.6）。多边形对部分预测星越界由 `rho_cal` 精确控制。")
     L.append("")
     L.extend(_table([
         {"指标": "触发五角星有效率", "训练时": _f(train_construction.get("trigger_star_valid_rate")),
@@ -222,20 +226,18 @@ def build(run_dir: Path, eval_dir: Path, out_path: Path) -> str:
         {"指标": "多边形构造成功率（分母 = 有效触发）",
          "训练时": _f(train_construction.get("polygon_valid_rate")),
          "评测": _f(poly_eval.get("polygon_valid_rate"))},
-        {"指标": "碰撞比例达标率（C ∈ [0.15, 0.30]）",
-         "训练时": _f(train_construction.get("collision_target_rate")),
-         "评测": _f(poly_eval.get("collision_target_rate"))},
-        {"指标": "实际碰撞比例 C 均值",
-         "训练时": _f(train_construction.get("collision_ratio", {}).get("mean")),
-         "评测": _f(construction.get("collision_ratio", {}).get("mean"))},
-        {"指标": "实际碰撞比例 C 极值",
-         "训练时": f"{_f(train_construction.get('collision_ratio', {}).get('min'))} / "
-                   f"{_f(train_construction.get('collision_ratio', {}).get('max'))}",
-         "评测": f"{_f(construction.get('collision_ratio', {}).get('min'))} / "
-                 f"{_f(construction.get('collision_ratio', {}).get('max'))}"},
-        {"指标": "切入深度 τ 均值",
-         "训练时": _f(train_construction.get("cut_depth_tau", {}).get("mean")),
-         "评测": _f(construction.get("cut_depth_tau", {}).get("mean"))},
+        {"指标": "标定余量 rho_cal（px）",
+         "训练时": _f(train_construction.get("rho_cal")),
+         "评测": _f(construction.get("rho_cal"))},
+        {"指标": "预测星被多边形包含率",
+         "训练时": _f(train_construction.get("pred_containment_rate")),
+         "评测": _f(poly_eval.get("pred_containment_rate"))},
+        {"指标": "预测星最大 Gauge（触发时刻）均值",
+         "训练时": _f(train_construction.get("pred_gauge_max", {}).get("mean")),
+         "评测": _f(construction.get("pred_gauge_max", {}).get("mean"))},
+        {"指标": "非负松弛 μ 上界（px）均值",
+         "训练时": _f(train_construction.get("slack_px", {}).get("mean")),
+         "评测": _f(construction.get("slack_px", {}).get("mean"))},
         {"指标": "多边形面积 / r² 均值",
          "训练时": _f(train_construction.get("polygon_area_ratio", {}).get("mean")),
          "评测": _f(construction.get("polygon_area_ratio", {}).get("mean"))},
@@ -252,8 +254,10 @@ def build(run_dir: Path, eval_dir: Path, out_path: Path) -> str:
     L.append("边数与切入边分布（评测）：")
     L.append("")
     L.append("- 边数：`" + json.dumps(construction.get("n_faces_histogram", {}), ensure_ascii=False) + "`")
-    L.append("- 切入边数：`" + json.dumps(construction.get("num_cut_edges", {}),
-                                           ensure_ascii=False) + "`")
+    L.append("- 触发时刻量测倍率 `lambda_m`：`" + json.dumps(
+        construction.get("label_invertibility", {}).get("lambda_m", {}), ensure_ascii=False) + "`")
+    L.append("- 标签可逆性（GT 最大 Gauge）：`" + json.dumps(
+        train_construction.get("gt_gauge", {}), ensure_ascii=False) + "`")
     L.append("")
 
     # ---------------------------------------------------------------- 4
@@ -286,11 +290,11 @@ def build(run_dir: Path, eval_dir: Path, out_path: Path) -> str:
                 "新版成功": entry.get("n_recovered"),
                 "成功率": _f(entry.get("recovered_fraction")),
                 "新标签": json.dumps(entry.get("new_label_counts", {}), ensure_ascii=False),
-                "C 均值": _f(entry.get("collision_ratio", {}).get("mean")),
+                "预测星 Gauge": _f(entry.get("pred_gauge_max", {}).get("mean")),
             })
         L.extend(_table(rows, [("旧标签", "旧标签"), ("样本数", "样本数"), ("新版成功", "新版成功"),
                                ("成功率", "成功率"), ("新标签", "新版构造器给出的标签"),
-                               ("C 均值", "C 均值")]))
+                               ("预测星 Gauge", "预测星最大 Gauge 均值")]))
         L.append("")
         L.append(f"仍失败的样本数：**{len(replay.get('remaining_failures', []))}**，"
                  "每条都保存了顶点、法向量、支撑距离、参考点与数值诊断"

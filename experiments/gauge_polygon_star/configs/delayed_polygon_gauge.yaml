@@ -44,29 +44,22 @@ delayed:
     use_real_obstacles: false
     min_edges: 5
     max_edges: 10
-    # §5.2.4 random slack mu_j ~ U(0.05, 0.20) r on the non-cut edges
-    slack_fraction: [0.05, 0.20]
-    # §5.2.7 C* = 0.22 and the acceptance window
-    collision_target: 0.22
-    collision_ratio_min: 0.15
-    collision_ratio_max: 0.30
-    min_cut_edges: 1
-    max_cut_edges: 3
-    bisection_iters: 40
-    min_offset_rel: 1.0e-5
-    # §4.3 c = c0 + rho r (cos psi, sin psi), rho ~ U(0, 0.08); c0 = mean of x_i
+    # section 4.6: d_j = h_j + rho_cal * r_m + mu_j, mu_j ~ U(slack_fraction) * r_m
+    slack_fraction: [0.0, 0.15]
+    # section 4.5: calibrated inverse-map margin (overridden by calibration.json)
+    rho_cal_default: 0.0
+    # section 4.3: c = c0 + rho r (cos psi, sin psi), rho ~ U(0, 0.08); c0 = mean of x_i
     center_offset_fraction: 0.08
     center_margin_fraction: 0.02
-    # §4.2 layered normals: phi_j = phi_0 + 2 pi j / m + xi, |xi| <= 0.2 pi / m
+    # section 4.2: layered normals phi_j = phi_0 + 2 pi j / m + xi, |xi| <= 0.2 pi / m
     normal_phase_jitter: 0.2
     normal_gap_tol: 1.0e-9
-    # §5.1 trigger-geometry floors (invalid trigger star, not a construction failure)
+    # trigger-geometry floors (an invalid trigger star is not a construction failure)
     min_radius_px: 1.0e-6
     spread_ratio_floor: 1.0e-3
     area_rel_floor: 1.0e-4
     max_vertex_radius_fraction: 50.0
     deterministic_seed: true
-
   star_features:
     # a prediction whose pentagram fit residual exceeds this (relative to r) is
     # rejected as a degenerate trigger sample; no Ground-Truth fallback.

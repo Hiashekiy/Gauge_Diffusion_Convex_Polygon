@@ -78,29 +78,22 @@ class PolygonConditionConfig:
 
 @dataclass
 class PolygonGeneratorConfig:
-    """v3 §5：支撑距离构造 + 切入边 + 单调碰撞比二分（无拒绝采样）。
+    """v3 §4：单一确定性多边形构造（无拒绝采样、无切入）。
 
-    ``P_0`` 由 ``d_j = h_j + mu_j`` 保证包含整颗预测星；切入选中的 1~3 条边用统一标量
-    ``tau`` 收缩为 ``d_j(tau) = (1 - tau) h_j``，再由精确弧长碰撞比关于 tau 的单调性
-    二分到 ``C* = 0.22``，实际值必须落在 ``[0.15, 0.30]``（方案 §5.2.6 / §5.2.7）。
+    ``d_j = h_j^pred + rho_cal * r_m + mu_j``（§4.6）保证 ``P_m`` 包含整颗预测星，
+    ``rho_cal``（离线标定，§4.5）保证它同时以 Gauge 余量包含真实星，从而让标签
+    ``z_0^G = F^{-1}_{P_m,1}(X_0^gt)`` 可逆。方案 §0.2 明确废弃“多边形必须切入
+    五角星 15%~30%”的构造要求。
     """
 
     source: str = "predicted_clean_star"
     use_real_obstacles: bool = False
     min_edges: int = 5
     max_edges: int = 10
-    #: 非切入边的随机松弛 ``mu_j / r ~ U(slack_fraction)``（方案 §5.2.4 建议 0.05~0.20）
-    slack_fraction: tuple[float, float] = (0.05, 0.20)
-    #: 目标碰撞比例与实际可接受区间（方案 §8.B）
-    collision_target: float = 0.22
-    collision_ratio_min: float = 0.15
-    collision_ratio_max: float = 0.30
-    #: 初始切入边数量区间与二分次数（方案 §5.2.7）
-    min_cut_edges: int = 1
-    max_cut_edges: int = 3
-    bisection_iters: int = 40
-    #: 切入深度下限 ``d_min = max(min_offset_rel * r, 1e-9)``
-    min_offset_rel: float = 1e-5
+    #: 随机松弛 ``mu_j / r ~ U(slack_fraction)``（方案 §4.6，非负）
+    slack_fraction: tuple[float, float] = (0.0, 0.15)
+    #: 未做标定时的保守默认 ``rho_cal``；正式数据来自 calibration.json
+    rho_cal_default: float = 0.0
     center_offset_fraction: float = 0.08
     center_margin_fraction: float = 0.02
     normal_phase_jitter: float = 0.2
@@ -111,9 +104,15 @@ class PolygonGeneratorConfig:
     max_vertex_radius_fraction: float = 50.0
     deterministic_seed: bool = True
 
-    #: 已退役的键（更早的随机拒绝构造），读入即忽略
+    #: 已退役的键（切入边 / 碰撞比 / 拒绝采样构造），读入即忽略
     LEGACY_KEYS = (
-        "rho_cal_default",
+        "collision_target",
+        "collision_ratio_min",
+        "collision_ratio_max",
+        "min_cut_edges",
+        "max_cut_edges",
+        "bisection_iters",
+        "min_offset_rel",
         "max_attempts",
         "delta_adapt",
         "min_area_px2",
@@ -151,14 +150,8 @@ class PolygonGeneratorConfig:
             raise ValueError("slack_fraction must satisfy 0 <= lo <= hi")
         if not (0.0 <= cfg.center_offset_fraction < 1.0):
             raise ValueError("center_offset_fraction must be in [0, 1)")
-        if not (0.0 < cfg.collision_target < 1.0):
-            raise ValueError("collision_target must be in (0, 1)")
-        if not (0.0 <= cfg.collision_ratio_min <= cfg.collision_target <= cfg.collision_ratio_max):
-            raise ValueError("need 0 <= ratio_min <= target <= ratio_max")
-        if not (1 <= cfg.min_cut_edges <= cfg.max_cut_edges <= cfg.max_edges):
-            raise ValueError("need 1 <= min_cut_edges <= max_cut_edges <= max_edges")
-        if cfg.min_offset_rel <= 0.0:
-            raise ValueError("min_offset_rel must be positive")
+        if cfg.rho_cal_default < 0.0:
+            raise ValueError("rho_cal_default must be >= 0")
         return cfg
 
 
