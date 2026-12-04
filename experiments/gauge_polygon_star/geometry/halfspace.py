@@ -106,15 +106,33 @@ class Halfspaces:
         p = np.asarray(points, dtype=np.float64) - self.center
         return (p @ self.normals.T / self.d).max(axis=-1)
 
-    def ray_distances(self, directions: np.ndarray, eps: float = 1e-10) -> np.ndarray:
-        """r_P(u) = min_{j: n_j^T u > eps} d_j / (n_j^T u) for unit directions u."""
+    def ray_distances(
+        self, directions: np.ndarray, eps: float = 1e-10, origin: np.ndarray | None = None
+    ) -> np.ndarray:
+        """r_P(u) = min_{j: n_j^T u > eps} d_j / (n_j^T u) for unit directions u.
+
+        d_j = b_j - n_j^T origin is measured from 'origin' (the Chebyshev center
+        when omitted).  A star placed away from the Chebyshev center needs the
+        ray distances from its own center, which the 'origin' argument supplies.
+        """
         u = np.asarray(directions, dtype=np.float64)
         single = u.ndim == 1
         u2 = u.reshape(-1, 2)
         num = u2 @ self.normals.T  # (K, M)
         safe = num > eps
+        if origin is None:
+            dist = self.d
+        else:
+            o = np.asarray(origin, dtype=np.float64).reshape(2)
+            dist = self.offsets - self.normals @ o
+            if float(dist.min()) <= 0.0:
+                raise PolygonValidationError(
+                    "origin_outside",
+                    "ray origin is not strictly inside the polygon",
+                    {"origin": o.tolist(), "min_margin": float(dist.min())},
+                )
         with np.errstate(divide="ignore", invalid="ignore"):
-            ratios = np.where(safe, self.d[None, :] / np.where(safe, num, 1.0), np.inf)
+            ratios = np.where(safe, dist[None, :] / np.where(safe, num, 1.0), np.inf)
         r = ratios.min(axis=1)
         if not np.all(np.isfinite(r)):
             raise PolygonValidationError(

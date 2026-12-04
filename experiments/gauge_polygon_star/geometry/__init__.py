@@ -12,6 +12,7 @@ from .polygon import (
 )
 from .random_polygon import PROFILES, SamplerSpec, sample_polygon
 from .star_generator import RHO, StarGenerationError, StarTarget, generate_star, star_directions
+from .star_placement import StarPlacementSpec, sample_interior_point, sample_star
 
 __all__ = [
     "CANVAS_SIZE",
@@ -33,4 +34,7 @@ __all__ = [
     "StarTarget",
     "generate_star",
     "star_directions",
+    "StarPlacementSpec",
+    "sample_interior_point",
+    "sample_star",
 ]

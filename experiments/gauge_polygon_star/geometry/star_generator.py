@@ -110,15 +110,26 @@ def generate_star(
     alpha: float,
     min_radius: float = 6.0,
     min_wall_fraction: float = 1e-4,
+    center: np.ndarray | None = None,
 ) -> StarTarget:
-    """Build the pentagram for one polygon / (theta, alpha) pair."""
+    """Build the pentagram for one polygon / (theta, alpha) pair.
+
+    'center' overrides the placement.  By default the star is built at the
+    Chebyshev center of P and 'alpha' is the fraction of the largest star that
+    fits there; at any other interior point 'alpha' is the fraction of the
+    largest star that fits *at that point* for that orientation.
+    """
     if not (0.0 <= theta < 2.0 * np.pi):
         theta = float(np.mod(theta, 2.0 * np.pi))
     if not (0.0 < alpha < 1.0):
         raise StarGenerationError("alpha_out_of_range", f"alpha must be in (0,1), got {alpha}")
 
+    if center is None:
+        placement = gauge.center.copy()
+    else:
+        placement = np.asarray(center, dtype=np.float64).reshape(2)
     u, w = star_directions(theta)
-    r = gauge.hs.ray_distances(u, eps=RAY_EPS)
+    r = gauge.hs.ray_distances(u, eps=RAY_EPS, origin=placement)
     ratio = r / w
     k_min = int(np.argmin(ratio))
     R = float(alpha * ratio[k_min])
@@ -128,7 +139,7 @@ def generate_star(
             f"star outer radius {R:.4f} px < {min_radius} px",
             {"R": R, "constraining_index": k_min, "ray_distances": r.tolist()},
         )
-    verts = gauge.center[None, :] + R * w[:, None] * u
+    verts = placement[None, :] + R * w[:, None] * u
     star = StarTarget(
         theta=float(theta),
         alpha=float(alpha),
@@ -136,10 +147,12 @@ def generate_star(
         outer_radius=R,
         vertices=verts,
         ray_distances=r,
-        center=gauge.center.copy(),
+        center=placement.copy(),
+        gauge_center=gauge.center.copy(),
     )
     star.meta["constraining_index"] = k_min
     star.meta["min_wall_fraction"] = min_wall_fraction
+    star.meta["center_offset_px"] = float(np.linalg.norm(placement - gauge.center))
     return star
 
 
