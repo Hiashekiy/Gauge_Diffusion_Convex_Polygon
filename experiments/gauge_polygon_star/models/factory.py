@@ -30,4 +30,5 @@ def build_denoiser(mcfg: dict) -> MLPDenoiser:
         n_blocks=mcfg["n_blocks"],
         time_dim=mcfg["time_dim"],
         dropout=mcfg.get("dropout", 0.0),
+        use_gauge_time_condition=mcfg.get("use_gauge_time_condition", False),
     )

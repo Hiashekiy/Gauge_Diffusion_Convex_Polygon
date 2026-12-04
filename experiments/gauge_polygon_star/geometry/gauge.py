@@ -9,6 +9,16 @@
 of ``P`` in direction ``u`` (approached as ``t -> +inf``), and every point of
 ``int(P)`` has exactly one finite pre-image.  ``F_P^{-1}`` is therefore only
 defined on ``int(P)`` and its denominator is checked, never clipped.
+
+The same family with an expansion factor ``lambda >= 1`` (used by the time-varying
+method) is
+
+    F_{P,lambda}(z)      = c + (z - c) / (1 + g_P(z - c) / lambda)
+    F_{P,lambda}^{-1}(x) = c + (x - c) / (1 - g_P(x - c) / lambda)
+
+``F_{P,1}`` is the same expression as ``F_P``, and the image of ``F_{P,lambda}`` is
+``int(P_lambda)`` with ``P_lambda = c + lambda (P - c)``; ``lambda -> inf`` gives the
+identity map.  The static methods below keep their exact previous behaviour.
 """
 
 from __future__ import annotations
@@ -21,6 +31,18 @@ from .halfspace import Halfspaces
 
 #: inverse map is rejected when 1 - g drops below this (spec section 1.3)
 MIN_DENOM: float = 1e-6
+
+
+def _check_lambda(lam) -> np.ndarray:
+    """Validate an expansion factor: finite and >= 1 (the map only ever shrinks)."""
+    arr = np.asarray(lam, dtype=np.float64)
+    if np.any(~np.isfinite(arr)):
+        raise ValueError("expansion factor lambda must be finite")
+    if np.any(arr < 1.0):
+        raise ValueError(
+            f"expansion factor lambda must be >= 1, got min {float(arr.min()):.6g}"
+        )
+    return arr
 
 
 class InverseMapDomainError(FloatingPointError):
@@ -104,6 +126,38 @@ class Gauge:
             raise InverseMapDomainError(
                 f"{int(np.sum(bad))} point(s) outside the inverse-map domain "
                 f"(min 1-g = {worst:.3e} < {min_denom})",
+                gauge_values=g,
+            )
+        return self.center + u / denom[..., None]
+
+    # --------------------------------------------------- expansion family
+    def forward_expanded(self, z: np.ndarray, lam) -> np.ndarray:
+        """F_{P,lambda}(z) = c + (z - c) / (1 + g_P(z - c) / lambda).
+
+        ``lam`` is broadcast against the point batch (scalar or ``(...)``).  The image
+        lies strictly inside ``P_lambda = c + lambda (P - c)``; ``lam = 1`` reproduces
+        ``forward`` exactly.
+        """
+        z = np.asarray(z, dtype=np.float64)
+        lam_arr = _check_lambda(lam)
+        v = z - self.center
+        g = np.asarray(self.gauge(v))
+        s = 1.0 + g / lam_arr
+        return self.center + v / s[..., None]
+
+    def inverse_expanded(self, x: np.ndarray, lam, min_denom: float = MIN_DENOM) -> np.ndarray:
+        """F_{P,lambda}^{-1}(x): only for x strictly inside ``P_lambda``.  Raises on failure."""
+        x = np.asarray(x, dtype=np.float64)
+        lam_arr = _check_lambda(lam)
+        u = x - self.center
+        g = np.asarray(self.gauge(u))
+        denom = 1.0 - g / lam_arr
+        bad = ~np.isfinite(denom) | (denom < min_denom)
+        if np.any(bad):
+            worst = float(np.nanmin(denom)) if np.size(denom) else float("nan")
+            raise InverseMapDomainError(
+                f"{int(np.sum(bad))} point(s) outside the expanded inverse-map domain "
+                f"(min 1 - g/lambda = {worst:.3e} < {min_denom})",
                 gauge_values=g,
             )
         return self.center + u / denom[..., None]

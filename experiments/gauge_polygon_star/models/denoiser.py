@@ -62,12 +62,19 @@ class MLPDenoiser(nn.Module):
         time_dim: int = 64,
         emb_dim: int | None = None,
         dropout: float = 0.0,
+        use_gauge_time_condition: bool = False,
     ) -> None:
         super().__init__()
         emb_dim = emb_dim or hidden
         self.data_dim = data_dim
         self.temb = TimestepEmbedding(time_dim, emb_dim)
         self.cemb = nn.Sequential(nn.Linear(cond_dim, emb_dim), nn.SiLU(), nn.Linear(emb_dim, emb_dim))
+        self.use_gauge_time_condition = bool(use_gauge_time_condition)
+        self.gemb = (
+            nn.Sequential(nn.Linear(1, emb_dim), nn.SiLU(), nn.Linear(emb_dim, emb_dim))
+            if self.use_gauge_time_condition
+            else None
+        )
         self.inp = nn.Linear(data_dim, hidden)
         self.blocks = nn.ModuleList(
             [ResidualMLPBlock(hidden, emb_dim, dropout) for _ in range(n_blocks)]
@@ -77,8 +84,27 @@ class MLPDenoiser(nn.Module):
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.out.bias)
 
-    def forward(self, x: torch.Tensor, t: torch.Tensor, cond_emb: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        t: torch.Tensor,
+        cond_emb: torch.Tensor,
+        gauge_progress: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """eps prediction; ``gauge_progress`` (= r_t in [0, 1]) only when the flag is on."""
         emb = self.temb(t) + self.cemb(cond_emb)
+        if self.use_gauge_time_condition:
+            if gauge_progress is None:
+                raise ValueError(
+                    "this denoiser was built with use_gauge_time_condition=True and needs "
+                    "gauge_progress (r_t) on every call"
+                )
+            emb = emb + self.gemb(gauge_progress.reshape(-1, 1).to(dtype=emb.dtype, device=emb.device))
+        elif gauge_progress is not None:
+            raise ValueError(
+                "gauge_progress was given but this denoiser was built without "
+                "use_gauge_time_condition; the static Gauge model takes no time-varying input"
+            )
         h = self.inp(x)
         for block in self.blocks:
             h = block(h, emb)

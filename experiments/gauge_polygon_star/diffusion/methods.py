@@ -5,6 +5,10 @@
                       onto P at sampling time (post-hoc baseline only)
     gauge           : DDPM trained on inverse-mapped latent coordinates, every
                       predicted vertex mapped back with F_P
+    gauge_time_varying : same latent state and same decode as @@gauge@@, but the map used
+                      inside the reverse process is the expansion family
+                      @@F_{P,lambda_t}@@ with a calibrated schedule, and the denoiser
+                      also sees the progress @@r_t@@ as an extra conditioning
 
 ``raw`` and ``raw_projection`` share one trained checkpoint: projection is a
 post-processing step, so their training budget is identical by construction.
@@ -23,19 +27,29 @@ from ..geometry.halfspace import Halfspaces
 from ..geometry.polygon import CANVAS_SIZE, project_points_to_polygon
 from ..models.normalization import CoordScaler
 
-METHODS = ("raw", "raw_projection", "gauge")
-TRAINED_METHODS = ("raw", "gauge")  # methods that need their own checkpoint
+METHODS = ("raw", "raw_projection", "gauge", "gauge_time_varying")
+TRAINED_METHODS = ("raw", "gauge", "gauge_time_varying")  # need their own checkpoint
+# methods whose diffusion variable is the inverse-mapped latent; they share the target
+LATENT_METHODS = ("gauge", "gauge_time_varying")
 
 METHOD_LABELS = {
     "raw": "Raw DDPM",
     "raw_projection": "Raw DDPM + Projection",
     "gauge": "Gauge Diffusion",
+    "gauge_time_varying": "Time-Varying Gauge Diffusion",
 }
 
 
 def trained_method(method: str) -> str:
     """Checkpoint family used by ``method``."""
+    if method not in METHODS:
+        raise ValueError(f"unknown method {method!r}, expected one of {METHODS}")
     return "raw" if method in ("raw", "raw_projection") else method
+
+
+def uses_latent_target(method: str) -> bool:
+    """True when the diffusion variable is the inverse-mapped latent (not physical stars)."""
+    return trained_method(method) in LATENT_METHODS
 
 
 def halfspaces_from_arrays(arrays: dict, i: int, canvas_size: float = CANVAS_SIZE) -> Halfspaces:
@@ -78,7 +92,7 @@ class DecodeContext:
 
 def target_from_split(method: str, split: SplitData) -> np.ndarray:
     """Un-standardised diffusion target for each sample, shape (N, 10, 2)."""
-    key = "latent_vertices" if trained_method(method) == "gauge" else "star_vertices"
+    key = "latent_vertices" if uses_latent_target(method) else "star_vertices"
     return np.asarray(split.arrays[key], dtype=np.float64)
 
 
@@ -92,7 +106,7 @@ def decode(
     z = scaler.denorm(np.asarray(z_norm, dtype=np.float64))
     report: dict = {"method": method, "n_samples": int(z.shape[0])}
 
-    if trained_method(method) == "raw":
+    if not uses_latent_target(method):
         stars = z.copy()
         if method == "raw_projection":
             projected = np.empty_like(stars)
@@ -113,7 +127,8 @@ def decode(
             stars = projected
         return stars, report
 
-    # gauge: every 2-D vertex decoded separately through the same F_P
+    # gauge family: every 2-D vertex decoded separately through the same static F_P
+    # (the time-varying method uses lambda = 1 at the final decode as well)
     stars = np.empty_like(z)
     g_after = np.empty(z.shape[:2], dtype=np.float64)
     n_failures = 0
@@ -135,7 +150,7 @@ def decode(
 def encode_stars(method: str, stars: np.ndarray, ctx: DecodeContext, scaler: CoordScaler) -> np.ndarray:
     """Physical star vertices -> standardised diffusion variable."""
     stars = np.asarray(stars, dtype=np.float64)
-    if trained_method(method) == "raw":
+    if not uses_latent_target(method):
         return scaler.norm(stars)
     out = np.empty_like(stars)
     for i in range(stars.shape[0]):

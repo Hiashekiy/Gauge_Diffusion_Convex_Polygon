@@ -1,0 +1,60 @@
+# Time-varying Gauge Diffusion — same trainer, calibrated expansion schedule
+method: gauge_time_varying
+
+diffusion:
+  num_timesteps: 1000
+  schedule: cosine
+  cosine_s: 0.008
+  ddim_steps: 50          # used at sampling time
+  ddim_eta: 0.0
+  abar_min: 1.0e-3        # unchanged: the forward process and the DDIM update are the
+                          # same as for the static method
+
+model:
+  data_dim: 20            # 10 star vertices x 2 coordinates
+  cond_dim: 256
+  hidden: 512             # MLP width (config-driven, not hard-coded)
+  n_blocks: 8             # residual MLP blocks
+  time_dim: 64
+  edge_hidden: 128
+  global_hidden: 128
+  n_edge_layers: 2
+  n_global_layers: 2
+  dropout: 0.0
+  n_global: 8
+  pool_mode: per_direction   # or "global" for the plain spec-4.1 mean/max pooling
+  n_directions: 10           # the 10 star directions
+  direction_hidden: 64
+  use_context: true          # give the shared edge MLP the (sinθ, cosθ, α) context
+  use_gauge_time_condition: true   # adds the r_t = log(lambda_t)/log(lambda_max) embedding
+
+gauge_time_varying:
+  schedule: log_power             # r_t = (t / (T-1))**gamma
+  gamma: 1.0
+  lambda_max_mode: train_quantile # lambda_max is calibrated, never hard-coded
+  lambda_max_floor: 10.0
+  initial_shrinkage_target: 0.01  # delta = g / (lambda + g) at t = T-1
+  calibration_quantile: 0.99
+  calibration_samples: 4096
+  calibration_seed: 20261204
+  input_scaler_timesteps: 32
+  input_scaler_samples: 4096
+  input_scaler_seed: 20261205
+
+train:
+  batch_size: 256
+  epochs: 900
+  lr: 1.0e-4
+  lr_floor_fraction: 0.05
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  grad_clip: 1.0
+  val_every: 1
+  val_samples: 1024
+  early_stop_patience: 60
+  early_stop_min_delta: 1.0e-5
+  seeds: [0, 1, 2]
+
+sampling:
+  batch_size: 512
+  steps: 50

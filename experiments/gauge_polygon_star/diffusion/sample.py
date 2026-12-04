@@ -17,12 +17,15 @@ from ..models.normalization import CoordScaler
 from ..utils import dump_json, set_seed
 from .ddim import ddim_sample
 from .gaussian_diffusion import GaussianDiffusion
+from ..geometry.polygon import CANVAS_SIZE
+from .gauge_schedule import GaugeSchedule
 from .methods import (
     DecodeContext,
     METHODS,
     decode,
     trained_method,
 )
+from .time_varying import METHOD as TIME_VARYING_METHOD, make_prepare_fn
 
 
 @dataclass
@@ -38,10 +41,50 @@ class Bundle:
     val_loss: float
     device: torch.device
     path: str
+    gauge_schedule: GaugeSchedule | None = None
+    gauge_input_scaler: CoordScaler | None = None
+    canvas_size: float = CANVAS_SIZE
 
-    def denoise_fn(self, cond_emb):
+    @property
+    def is_time_varying(self) -> bool:
+        return self.method == TIME_VARYING_METHOD
+
+    def prepare_fn(self, canvas_size: float | None = None):
+        """``q_t -> (u_t, r_t, lambda_t)``; only meaningful for the time-varying method."""
+        if not self.is_time_varying:
+            raise ValueError(f"method {self.method!r} has no time-varying gauge preprocessing")
+        if self.gauge_schedule is None or self.gauge_input_scaler is None:
+            raise ValueError(
+                "time-varying bundle is missing gauge_schedule / gauge_input_scaler; "
+                "the checkpoint was not written by the time-varying trainer"
+            )
+        return make_prepare_fn(
+            self.scaler,
+            self.gauge_input_scaler,
+            self.gauge_schedule,
+            self.canvas_size if canvas_size is None else canvas_size,
+        )
+
+    def denoise_fn(self, cond_emb, edge_feats=None, edge_mask=None, globals_=None, canvas_size=None):
+        """``(x, t) -> eps``; the time-varying method also needs the polygon conditions."""
+        if not self.is_time_varying:
+            def fn(x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+                return self.model(x, t, cond_emb)
+
+            return fn
+        if edge_feats is None or edge_mask is None or globals_ is None:
+            raise ValueError(
+                "the time-varying method needs edge_feats / edge_mask / globals_ to rebuild "
+                "F_{P,lambda_t} on every denoiser call"
+            )
+        prepare = self.prepare_fn(canvas_size)
+
         def fn(x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-            return self.model(x, t, cond_emb)
+            b = x.shape[0]
+            u_t, progress, _ = prepare(
+                x.reshape(b, -1, 2), t.reshape(-1).to(torch.int64), edge_feats, edge_mask, globals_
+            )
+            return self.model(u_t.reshape(b, -1), t, cond_emb, progress)
 
         return fn
 
@@ -68,18 +111,50 @@ def load_bundle(path: str | Path, device: str = "auto") -> Bundle:
         cosine_s=dcfg.get("cosine_s", 0.008),
         abar_min=dcfg.get("abar_min", 1e-3),
     ).to(dev)
+    method = ckpt.get("method", cfg.get("method", "gauge"))
+    scaler = CoordScaler.from_dict(ckpt["scaler"])
+    if "latent_scaler" in ckpt:
+        alias = CoordScaler.from_dict(ckpt["latent_scaler"])
+        if not (np.array_equal(alias.mean, scaler.mean) and np.array_equal(alias.std, scaler.std)):
+            raise ValueError(
+                f"checkpoint {path} has inconsistent 'scaler' and 'latent_scaler' records"
+            )
+    gauge_schedule = None
+    gauge_input_scaler = None
+    if method == TIME_VARYING_METHOD:
+        for key in ("gauge_schedule", "gauge_input_scaler"):
+            if key not in ckpt:
+                raise ValueError(f"time-varying checkpoint {path} is missing {key!r}")
+        if not mcfg.get("use_gauge_time_condition", False):
+            raise ValueError(
+                f"time-varying checkpoint {path} was saved with "
+                "model.use_gauge_time_condition=False; refusing to load a model that cannot "
+                "consume the gauge progress input"
+            )
+        gauge_schedule = GaugeSchedule.from_dict(ckpt["gauge_schedule"])
+        if gauge_schedule.num_timesteps is None:
+            gauge_schedule.num_timesteps = int(dcfg["num_timesteps"])
+        if gauge_schedule.num_timesteps != int(dcfg["num_timesteps"]):
+            raise ValueError(
+                f"schedule was calibrated for {gauge_schedule.num_timesteps} timesteps but the "
+                f"checkpoint diffusion has {dcfg['num_timesteps']}"
+            )
+        gauge_input_scaler = CoordScaler.from_dict(ckpt["gauge_input_scaler"])
     return Bundle(
         model=model,
         encoder=encoder,
         diffusion=diffusion,
-        scaler=CoordScaler.from_dict(ckpt["scaler"]),
-        method=ckpt.get("method", cfg.get("method", "gauge")),
+        scaler=scaler,
+        method=method,
         config=cfg,
         seed=int(ckpt.get("seed", -1)),
         epoch=int(ckpt.get("epoch", -1)),
         val_loss=float(ckpt.get("val_loss", float("nan"))),
         device=dev,
         path=str(path),
+        gauge_schedule=gauge_schedule,
+        gauge_input_scaler=gauge_input_scaler,
+        canvas_size=float(cfg.get("canvas_size", CANVAS_SIZE)),
     )
 
 
@@ -93,6 +168,7 @@ def sample_conditions(
     batch_size: int = 512,
     seed: int = 0,
     eta: float = 0.0,
+    canvas_size: float | None = None,
 ) -> np.ndarray:
     """Sample the standardised diffusion variable for every row of the conditions."""
     n = edge_feats.shape[0]
@@ -105,7 +181,7 @@ def sample_conditions(
         gl = globals_[sl].to(bundle.device)
         cond_emb = bundle.encoder(ef, em, gl)
         z = ddim_sample(
-            bundle.denoise_fn(cond_emb),
+            bundle.denoise_fn(cond_emb, ef, em, gl, canvas_size),
             (ef.shape[0], 20),
             bundle.diffusion,
             steps=steps,
@@ -131,7 +207,8 @@ def predict_split(
     set_seed(seed)
     method = method or trained_method(bundle.method)
     z_norm = sample_conditions(bundle, split.edge_feats, split.edge_mask, split.globals,
-                               steps=steps, batch_size=batch_size, seed=seed, eta=eta)
+                               steps=steps, batch_size=batch_size, seed=seed, eta=eta,
+                               canvas_size=split.canvas_size)
     ctx = DecodeContext.from_split(split)
     return decode(method, z_norm, bundle.scaler, ctx)
 
@@ -154,7 +231,8 @@ def predict_polygon(
     ef = torch.from_numpy(cond["edge_feats"])
     em = torch.from_numpy(cond["edge_mask"])
     gl = torch.from_numpy(cond["globals"])
-    z_norm = sample_conditions(bundle, ef, em, gl, steps=steps, batch_size=1, seed=seed, eta=eta)
+    z_norm = sample_conditions(bundle, ef, em, gl, steps=steps, batch_size=1, seed=seed, eta=eta,
+                               canvas_size=canvas_size)
     ctx = DecodeContext.from_polygon(poly)
     stars, report = decode(method, z_norm, bundle.scaler, ctx)
     return stars, report

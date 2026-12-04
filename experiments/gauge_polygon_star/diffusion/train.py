@@ -33,8 +33,10 @@ from ..utils import (
     set_seed,
     sha256_file,
 )
+from .gauge_schedule import calibrate_time_varying_gauge
 from .gaussian_diffusion import GaussianDiffusion
-from .methods import target_from_split, trained_method
+from .methods import TRAINED_METHODS, target_from_split, trained_method
+from .time_varying import METHOD as TIME_VARYING_METHOD, make_prepare_fn
 
 
 def pick_device(spec: str = "auto") -> torch.device:
@@ -51,13 +53,17 @@ def build_models(cfg: dict, n_global: int) -> tuple[ConditionEncoder, MLPDenoise
 
 
 def fixed_validation_batch(
-    split: SplitData, target_norm: torch.Tensor, n: int = 1024, seed: int = 12345
+    split: SplitData,
+    target_norm: torch.Tensor,
+    n: int = 1024,
+    seed: int = 12345,
+    num_timesteps: int = 1000,
 ) -> dict:
     """A *fixed* subset + fixed (t, noise) so val loss is comparable across epochs."""
     g = torch.Generator(device="cpu").manual_seed(seed)
     n = min(n, split.n)
     idx = torch.randperm(split.n, generator=g)[:n]
-    t = torch.randint(0, 1000, (n,), generator=g)
+    t = torch.randint(0, int(num_timesteps), (n,), generator=g)
     noise = torch.randn((n, 20), generator=g)
     return {
         "idx": idx,
@@ -76,6 +82,7 @@ def validation_loss(
     diffusion: GaussianDiffusion,
     device: torch.device,
     chunk: int = 1024,
+    prepare=None,
 ) -> float:
     model.eval()
     encoder.eval()
@@ -88,8 +95,20 @@ def validation_loss(
         noise = batch["noise"][sl].to(device)
         x0 = batch["x0"][sl].to(device)
         cond = encoder(split.edge_feats[idx], split.edge_mask[idx], split.globals[idx])
-        xt = diffusion.q_sample(x0, t, noise)
-        eps = model(xt, t, cond)
+        q_t = diffusion.q_sample(x0, t, noise)
+        if prepare is None:
+            eps = model(q_t, t, cond)
+        else:
+            # identical preprocessing to training, on the *same* idx / t / noise
+            batch_q = q_t.shape[0]
+            u_t, progress, _ = prepare(
+                q_t.reshape(batch_q, -1, 2),
+                t,
+                split.edge_feats[idx],
+                split.edge_mask[idx],
+                split.globals[idx],
+            )
+            eps = model(u_t.reshape(batch_q, -1), t, cond, progress)
         total += F.mse_loss(eps, noise, reduction="sum").item()
     model.train()
     encoder.train()
@@ -99,7 +118,7 @@ def validation_loss(
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Train a conditional DDPM denoiser")
     ap.add_argument("--config", type=str, default="gauge_ddpm")
-    ap.add_argument("--method", type=str, default=None, choices=["raw", "gauge"])
+    ap.add_argument("--method", type=str, default=None, choices=list(TRAINED_METHODS))
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--dataset", type=str, required=True, help="dataset directory from generate_dataset")
     ap.add_argument("--outdir", type=str, default=None)
@@ -152,6 +171,37 @@ def main(argv=None) -> int:
         abar_min=dcfg.get("abar_min", 1e-3),
     ).to(device)
 
+    # ---- time-varying gauge: the schedule scale and the physical input scaler are
+    # ---- calibrated on the *training* split only, before a single step is taken.
+    gauge_schedule = None
+    gauge_input_scaler = None
+    gauge_diagnostics: dict = {}
+    prepare = None
+    if method == TIME_VARYING_METHOD:
+        dataset_train_sha = sha256_file(dataset_dir / "train.npz")
+        latent_norm_np = scaler.norm(target).reshape(target.shape[0], -1).astype(np.float32)
+        calib = calibrate_time_varying_gauge(
+            diffusion,
+            train_split,
+            latent_norm_np,
+            scaler,
+            cfg.get("gauge_time_varying") or {},
+            dataset_sha256=dataset_train_sha,
+            canvas_size=canvas_size,
+            device=torch.device("cpu"),
+            batch_size=512,
+        )
+        gauge_schedule = calib["gauge_schedule"]
+        gauge_input_scaler = calib["gauge_input_scaler"]
+        gauge_diagnostics = calib["diagnostics"]
+        prepare = make_prepare_fn(scaler, gauge_input_scaler, gauge_schedule, canvas_size)
+        diag = gauge_diagnostics["schedule"]
+        print(f"[train] lambda_max={gauge_schedule.lambda_max:.4f} "
+              f"(quantile G={diag['gauge_quantile']:.4f} @ q={diag['calibration_quantile']}, "
+              f"shrinkage={diag['shrinkage_at_quantile']:.4f}) "
+              f"gamma={gauge_schedule.gamma} floor_applied={diag['lambda_max_floor_applied']}")
+        dump_json(gauge_diagnostics, outdir / "gauge_time_varying_calibration.json")
+
     # ---- models
     encoder, model = build_models(cfg, n_global=train_split.globals.shape[1])
     encoder.to(device)
@@ -173,7 +223,13 @@ def main(argv=None) -> int:
         eta_min=float(train_cfg.get("lr_floor_fraction", 0.05)) * float(train_cfg["lr"]),
     )
 
-    val_batch = fixed_validation_batch(val_split, val_target_norm_t, n=int(train_cfg.get("val_samples", 1024)), seed=12345)
+    val_batch = fixed_validation_batch(
+        val_split,
+        val_target_norm_t,
+        n=int(train_cfg.get("val_samples", 1024)),
+        seed=12345,
+        num_timesteps=diffusion.num_timesteps,
+    )
 
     history: list[dict] = []
     best_val = float("inf")
@@ -182,6 +238,23 @@ def main(argv=None) -> int:
     min_delta = float(train_cfg.get("early_stop_min_delta", 1e-5))
     t0 = time.perf_counter()
     grad_clip = float(train_cfg.get("grad_clip", 1.0))
+
+    def checkpoint_payload(epoch: int, val_loss: float) -> dict:
+        payload = {
+            "model": model.state_dict(),
+            "encoder": encoder.state_dict(),
+            "method": method,
+            "epoch": epoch,
+            "val_loss": val_loss,
+            "config": cfg,
+            "scaler": scaler.to_dict(),
+            "seed": args.seed,
+        }
+        if method == TIME_VARYING_METHOD:
+            payload["latent_scaler"] = scaler.to_dict()  # alias: "scaler" is not replaced
+            payload["gauge_input_scaler"] = gauge_input_scaler.to_dict()
+            payload["gauge_schedule"] = gauge_schedule.to_dict()
+        return payload
 
     log_path = outdir / "train_log.csv"
     with log_path.open("w", newline="", encoding="utf-8") as fh:
@@ -203,8 +276,12 @@ def main(argv=None) -> int:
                 b = x0.shape[0]
                 t = torch.randint(0, diffusion.num_timesteps, (b,), device=device)
                 noise = torch.randn_like(x0)
-                xt = diffusion.q_sample(x0, t, noise)
-                eps = model(xt, t, cond)
+                q_t = diffusion.q_sample(x0, t, noise)
+                if prepare is None:
+                    eps = model(q_t, t, cond)
+                else:
+                    u_t, progress, _ = prepare(q_t.reshape(b, -1, 2), t, ef, em, gl)
+                    eps = model(u_t.reshape(b, -1), t, cond, progress)
                 loss = F.mse_loss(eps, noise)
 
                 opt.zero_grad(set_to_none=True)
@@ -217,7 +294,9 @@ def main(argv=None) -> int:
                 running += loss.item()
                 nb += 1
             train_loss = running / max(nb, 1)
-            val_loss = validation_loss(model, encoder, val_split, val_batch, diffusion, device)
+            val_loss = validation_loss(
+                model, encoder, val_split, val_batch, diffusion, device, prepare=prepare
+            )
             lr = opt.param_groups[0]["lr"]
             elapsed = time.perf_counter() - t0
             history.append(
@@ -237,19 +316,7 @@ def main(argv=None) -> int:
 
             if val_loss < best_val - min_delta:
                 best_val, best_epoch = val_loss, epoch
-                torch.save(
-                    {
-                        "model": model.state_dict(),
-                        "encoder": encoder.state_dict(),
-                        "method": method,
-                        "epoch": epoch,
-                        "val_loss": val_loss,
-                        "config": cfg,
-                        "scaler": scaler.to_dict(),
-                        "seed": args.seed,
-                    },
-                    outdir / "best.pt",
-                )
+                torch.save(checkpoint_payload(epoch, val_loss), outdir / "best.pt")
             if epoch % 10 == 0 or epoch == 1:
                 print(f"  epoch {epoch:4d}/{epochs}  train {train_loss:.5f}  val {val_loss:.5f}  "
                       f"best {best_val:.5f}@{best_epoch}  {history[-1]['epoch_s']:.2f}s/ep")
@@ -257,19 +324,7 @@ def main(argv=None) -> int:
                 print(f"  early stop at epoch {epoch} (best {best_val:.5f} @ {best_epoch})")
                 break
 
-    torch.save(
-        {
-            "model": model.state_dict(),
-            "encoder": encoder.state_dict(),
-            "method": method,
-            "epoch": history[-1]["epoch"],
-            "val_loss": history[-1]["val_loss"],
-            "config": cfg,
-            "scaler": scaler.to_dict(),
-            "seed": args.seed,
-        },
-        outdir / "last.pt",
-    )
+    torch.save(checkpoint_payload(history[-1]["epoch"], history[-1]["val_loss"]), outdir / "last.pt")
     total_s = time.perf_counter() - t0
     final = history[-1]
     summary = {
@@ -302,6 +357,10 @@ def main(argv=None) -> int:
         "no_nan_or_inf": bool(all(np.isfinite(h["train_loss"]) and np.isfinite(h["val_loss"]) for h in history)),
         "outdir": str(outdir),
     }
+    if method == TIME_VARYING_METHOD:
+        summary["gauge_schedule"] = gauge_schedule.to_dict()
+        summary["gauge_input_scaler"] = gauge_input_scaler.to_dict()
+        summary["gauge_calibration"] = gauge_diagnostics
     dump_json(summary, outdir / "summary.json")
     dump_json(history, outdir / "history.json")
     dump_json(cfg, outdir / "config_resolved.json")
