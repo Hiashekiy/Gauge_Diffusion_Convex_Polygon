@@ -1,0 +1,102 @@
+# Pilot configuration for orthogonal-maze trajectory data generation.
+# Every geometric decision is explicit; the loader refuses null values.
+
+project:
+  name: orthogonal_maze_pilot
+  seed: 20261205
+
+input:
+  dataset_root: data/dataset
+
+maps:
+  # Six maps: two per native resolution, plus one deliberately narrow map kept as a
+  specs:
+    - {instance: maze_50_1,  num_vertices: 50,    resolution: 128, role: representative}
+    - {instance: maze_100_1, num_vertices: 100,   resolution: 128, role: representative}
+    - {instance: maze_200_1, num_vertices: 200,   resolution: 256, role: representative}
+    - {instance: maze_500_1, num_vertices: 500,   resolution: 256, role: representative}
+    - {instance: maze_600_1, num_vertices: 600,   resolution: 512, role: representative}
+    # Phase 0 measured the 10000- and 20000-vertex maps: their corridors are one to two
+    # cells wide at 0.4 m, so every bootstrap ellipse is clipped and the convex region
+    # cannot contain even the 0.5 m semi-minor floor.  Those maps are unusable at this
+    # scale; maze_2000_1 keeps a 512 px grid and a genuinely narrow (>2 cell) corridor.
+    - {instance: maze_2000_1, num_vertices: 2000, resolution: 512, role: pressure}
+  selection_seed: 20261205
+
+endpoints:
+  pairs_per_map: 2
+  seed: 20261205
+  min_pair_separation_ratio: 0.35
+  min_endpoint_spacing_cells: 12
+  sampling_attempts: 600
+  strata: [direct, medium, detour]
+
+path_search:
+  connectivity: 8
+  cost_straight: 1.0
+  cost_diagonal: 1.4142135623730951
+  corner_cut: false
+  max_paths_per_pair: 2
+  max_length_ratio: 1.25
+  max_overlap: 0.7
+  max_attempts: 8
+  tie_break_seed: 20261206
+
+psenet:
+  # "auto" resolves to ellipsenet.assets.default_checkpoint(); never random weights.
+  checkpoint: auto
+  device: cpu
+  # Metres per pixel. A pilot decision: the checkpoint carries no single scale, its
+  # training data mixes 0.25 m and 0.3125 m crops. 0.4 m keeps corridor widths
+  # (1.6-2.4 m) inside the trained geometry while leaving room for the 0.5 m minor
+  # axis floor. All three native grid sizes keep their own pixels.
+  coordinate_scale: 0.4
+  # Inward margin applied when building convex regions (not obstacle inflation).
+  safety_margin: 0.02
+  lidar_max_range_m: 9.0
+
+polytope:
+  region_margin_m: 0.02
+  max_planes: 16
+  planes_per_iter: 1
+  seed_directions: 0
+  occupancy_window_margin_m: 3.0
+  refine: true
+
+continuity:
+  min_intersection_radius_m: 0.05
+  max_repair_attempts: 2
+  densify_factor: 2
+  repair_mode: centre_pull
+
+optimization:
+  num_points: 128
+  weight_smoothness: 1.0
+  weight_length: 0.1
+  weight_reference: 10.0
+  weight_endpoint: 100.0
+  # Preserves the reference segment vectors so the N=128 export resampling is near
+  # identity (the plan's GT step) instead of cutting corners.
+  weight_segment: 1.0
+  # The plan allows a local endpoint adjustment (sec 9.4); 0.5 m lets the QP move a
+  # wall-hugging A* endpoint to the corridor centre while staying local.
+  endpoint_delta_m: 0.5
+  feasible_margin_m: 0.0001
+  solver: CLARABEL
+
+gt_validation:
+  max_length_increase_ratio: 1.5
+  max_curvature_deg: 45.0
+  sample_resolution_m: 0.05
+
+visualization:
+  dpi: 110
+  contact_sheet_columns: 4
+
+subset_selection:
+  strategy: representative_by_resolution
+  num_representative: 5
+  num_pressure: 1
+
+output:
+  output_dir: outputs/orthogonal_maze_pilot
