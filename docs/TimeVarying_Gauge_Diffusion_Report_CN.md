@@ -195,7 +195,7 @@ checkpoint 保留原有的 scaler 字段，另加 latent_scaler、gauge_input_sc
 
 ### 3.3 过拟合曲线（本轮最重要的训练结论）
 
-图：outputs/_eval_tv/center_5k/curves.png。三个种子的验证损失形状一致：
+图：[figures/01_training_overfitting_curves.png](figures/01_training_overfitting_curves.png)（原 outputs/_eval_tv/center_5k/curves.png）。三个种子的验证损失形状一致：
 
 - 0–200 epoch：从约 0.29 快速降到 0.06 附近；
 - 600–1154 epoch：触底 0.0433–0.0449（曲线上的虚线标在 x=1200 附近，因为三个种子的最佳点都在 900–1150）；
@@ -268,7 +268,7 @@ checkpoint 保留原有的 scaler 字段，另加 latent_scaler、gauge_input_sc
 2. 在**分布外的位置**（贴着墙的偏置中心），中心仍然被跟随（0.49–0.95 px），但形状退化：角度偏差 8–30°，三角上形状 RMSE 3.73 px。原因不是约束失效，而是训练集被 min_gauge_complement=0.15 过滤过，贴墙位置几乎不存在，模型没有见过。
 3. 尺寸系统性偏小：Chebyshev 中心下为解析值的 0.95/0.98/0.93 倍；偏置中心下偏差更大。见 4.5。
 
-图：outputs/_eval_tv/generic_center/generic_center.png。
+图：[figures/02_generic_constraint_with_centre_conditioning.png](figures/02_generic_constraint_with_centre_conditioning.png)（原 outputs/_eval_tv/generic_center/generic_center.png）。上排为 Chebyshev 中心请求（蓝叉=请求中心，红=8 个样本，绿点=解析参考），下排为偏置中心请求；可以看到中心被跟随、但贴墙时形状退化。
 
 ### 4.4 旧（星固定居中）数据集上的对照（历史，仅作背景）
 
@@ -306,7 +306,7 @@ outputs/_eval_tv/viz_generic_steps.py：包装 bundle.denoise_fn 记录每一步
 3. **全程不越界**。三条约束在 50 步里的最小带符号边距分别是 12.53 / 18.48 / 14.76 px，没有一次穿墙；解码（λ=1）后同样 0 违规。也就是说「放大」只发生在映射层，不发生在输出上。
 4. **RMSE 曲线形状**：前 5 步（t=999→899）占掉绝大部分误差（20.9 → 3.8 px），因为这是从纯噪声里定出大形状；中间缓慢精修；末段 1 px 量级。方框与六边形在第 38→49 步有小幅回升（1.31→1.35、1.13→1.44），这是单步 x̂0 的高方差抖动：DDIM 每一步都把 x 重新写回「sqrt(ᾱ_next)·x̂0 + 方向项」，后段步长变小，单步估计的噪声更容易显形；最后一步（t=20→0）直接用 x̂0，所以终值反而回落。属于估计抖动，不是采样失败。
 
-图：outputs/_eval_tv/viz_generic/trajectory_all.png（三约束 × 8 里程碑），curves_wide_triangle.png 等三张曲线图，数据在 generic_trajectory_summary.json。
+图：[figures/03_trajectory_all_constraints.png](figures/03_trajectory_all_constraints.png)（三约束 × 8 里程碑，原 outputs/_eval_tv/viz_generic/trajectory_all.png）；[figures/04_trajectory_lambda_delta_curves.png](figures/04_trajectory_lambda_delta_curves.png)（宽三角的 RMSE 曲线与 λ_t/δ 双轴曲线，原 outputs/_eval_tv/viz_generic/curves_wide_triangle.png）。逐里程碑数据在 generic_trajectory_summary.json。
 
 ---
 
@@ -334,6 +334,8 @@ outputs/_eval_tv/viz_generic_steps.py：包装 bundle.denoise_fn 记录每一步
 | 0.60 | 26.15 | **1.193** | 15.00 | 0.548 | 11.83 | 0.21 | 0.3815 | 3.20° |
 
 第 0 步预测：中心 (66.23, 67.43)，外接半径 43.58 px。
+
+图：[figures/05_two_phase_step_by_step_beta075.png](figures/05_two_phase_step_by_step_beta075.png)（beta=0.75 的逐步 8 面板）、[figures/06_two_phase_beta_sweep.png](figures/06_two_phase_beta_sweep.png)（三档 beta 的最终星与各自 P1 对照）。
 
 约束确实在起作用的最硬证据是 beta=0.60 那一行：第 0 步的星在 P1 里的 gauge 是 **1.193**，即它根本装不进去；最终星被压到 R=15.00、gauge 0.548、离四壁 11.83 px，且形状仍是标准五角星（半径比 0.3815）。中心几乎没动（0.21 px），说明模型是靠**缩小**而不是**平移**来满足约束。
 
@@ -430,3 +432,18 @@ checkpoint 指纹（seed2 best.pt）：sha256 见运行目录 last.pt/best.pt；
 3. 训练预算应回到 900–1200 epoch 早停：5000 epoch 让验证损失从 0.0433 涨到 0.075–0.081（+70%），是干净的过拟合。
 4. 机制层面最重要的两条观察：(a) 约束在整条轨迹上连续生效（输入几何 gauge 2.86→0.65，解码后 gauge 稳定在 0.54）；(b) 在本 schedule 下 DDIM 第一步是恒等映射，因此「先粗后细」的约束替换在数值上等价于直接用最终约束，若要初判真正参与，必须让第一步非平凡。
 5. 下一步优先级建议：先做 λ 消融（固定 λ vs 时变 vs 无 progress 条件），再补 raw/静态在新数据上的重训横评，最后按 900 epoch 早停重跑三种子以获得可信的种子统计。
+
+---
+
+## 附录 A：仓库内的图（docs/figures/）
+
+| 文件 | 内容 | 原始路径（gitignored） |
+|---|---|---|
+| 01_training_overfitting_curves.png | 三个种子 5000 epoch 的 train/val 曲线，标出最佳点与过拟合起点 | outputs/_eval_tv/center_5k/curves.png |
+| 02_generic_constraint_with_centre_conditioning.png | 三个未见过约束上的 8 样本生成：Chebyshev 中心请求 vs 偏置中心请求 | outputs/_eval_tv/generic_center/generic_center.png |
+| 03_trajectory_all_constraints.png | 三个约束 × 8 个 DDIM 里程碑的逐步轨迹（约束、P_lambda、网络输入几何、x0_hat 解码） | outputs/_eval_tv/viz_generic/trajectory_all.png |
+| 04_trajectory_lambda_delta_curves.png | 宽三角的逐步 RMSE 曲线 + lambda_t 与 delta 的双轴曲线 | outputs/_eval_tv/viz_generic/curves_wide_triangle.png |
+| 05_two_phase_step_by_step_beta075.png | 两步约束协议（beta=0.75）的逐步 8 面板 | outputs/_eval_tv/adaptive/adaptive_beta_75.png |
+| 06_two_phase_beta_sweep.png | 三档 beta（0.90/0.75/0.60）的最终星与其 P1 | outputs/_eval_tv/adaptive/adaptive_beta_sweep.png |
+
+其余图（每个 beta 的单独轨迹、每约束的单独曲线、逐条件样本图）只在 outputs/ 下，未纳入版本库。
