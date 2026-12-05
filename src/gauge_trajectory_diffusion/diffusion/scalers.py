@@ -1,0 +1,151 @@
+"""The two independent standardisers.
+
+``latent_scaler`` normalises ``Z_0``, the state DDPM / DDIM actually propagate.
+``gauge_input_scaler`` normalises ``x_t = F_{P_i, lambda_t}(z_t)``, the physical
+pre-image the denoiser sees.  They are fitted on disjoint quantities, saved separately
+and never substituted for one another: mixing them still produces a finite loss and a
+model that trains, so the mistake is invisible without this separation.
+
+Both are global per-axis affine maps (a numerical conditioning aid, not a geometric
+device) and both are fitted on the training split only.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+from gauge_polygon_star.diffusion.gauge_schedule import stratified_timesteps
+from gauge_polygon_star.models.normalization import CoordScaler
+
+from ..geometry.pointwise_gauge import PointwisePolygons, forward
+
+DEFAULT_INPUT_SCALER_TIMESTEPS = 32
+DEFAULT_INPUT_SCALER_SAMPLES = 4096
+DEFAULT_INPUT_SCALER_SEED = 20261205
+
+
+class ScalerError(ValueError):
+    """Raised when a scaler cannot be fitted or is used on the wrong variable."""
+
+
+def fit_latent_scaler(z0: np.ndarray | torch.Tensor) -> CoordScaler:
+    """Fit the latent standardiser on physical latent targets ``Z_0 (S, N, 2)``."""
+    if isinstance(z0, torch.Tensor):
+        z0 = z0.detach().cpu().numpy()
+    z0 = np.asarray(z0, dtype=np.float64)
+    if z0.ndim != 3 or z0.shape[-1] != 2:
+        raise ScalerError(f"Z_0 must be (S, N, 2), got {z0.shape}")
+    flat = z0.reshape(-1, 2)
+    if not np.isfinite(flat).all():
+        raise ScalerError("Z_0 contains non-finite values")
+    mean = flat.mean(axis=0)
+    std = flat.std(axis=0)
+    if np.any(std <= 0.0):
+        raise ScalerError(f"degenerate latent spread: std={std.tolist()}")
+    return CoordScaler(mean=mean, std=std)
+
+
+def fit_gauge_input_scaler(
+    diffusion,
+    schedule,
+    latent_scaler: CoordScaler,
+    z0: np.ndarray | torch.Tensor,
+    polygons: PointwisePolygons,
+    *,
+    timesteps: int = DEFAULT_INPUT_SCALER_TIMESTEPS,
+    max_samples: int = DEFAULT_INPUT_SCALER_SAMPLES,
+    seed: int = DEFAULT_INPUT_SCALER_SEED,
+) -> tuple[CoordScaler, dict]:
+    """Fit the pre-image standardiser on a stratified set of real DDPM timesteps.
+
+    ``z0`` is the physical latent target ``Z_0``; the diffusion state is rebuilt for each
+    sampled timestep exactly as training does, then mapped with ``lambda_t``.
+    """
+    if isinstance(z0, torch.Tensor):
+        z0 = z0.detach().cpu().numpy()
+    z0 = np.asarray(z0, dtype=np.float64)
+    if z0.ndim != 3 or z0.shape[-1] != 2:
+        raise ScalerError(f"Z_0 must be (S, N, 2), got {z0.shape}")
+    if polygons.batch not in (1, int(z0.shape[0])):
+        raise ScalerError(
+            f"polygons have batch {polygons.batch}, expected 1 or {z0.shape[0]}"
+        )
+    if z0.shape[1] != polygons.points:
+        raise ScalerError(
+            f"Z_0 has {z0.shape[1]} points but the polygons have {polygons.points}"
+        )
+    num_timesteps = int(diffusion.num_timesteps)
+    ts = stratified_timesteps(num_timesteps, int(timesteps))
+    total = np.zeros(2, dtype=np.float64)
+    total_sq = np.zeros(2, dtype=np.float64)
+    count = 0
+    max_abs = 0.0
+    gen = torch.Generator(device="cpu").manual_seed(int(seed))
+    q0_all = latent_scaler.torch_norm(torch.as_tensor(z0, dtype=torch.float32))
+    take = min(int(max_samples), q0_all.shape[0])
+    q0_all = q0_all[:take]
+    polys = polygons.expand(int(z0.shape[0])) if polygons.batch == 1 else polygons
+    polys = PointwisePolygons(
+        centers=polys.centers[:take],
+        normals=polys.normals[:take],
+        distances=polys.distances[:take],
+        mask=polys.mask[:take],
+    )
+    with torch.no_grad():
+        for t in ts:
+            abar = float(diffusion.alphas_cumprod[int(t)].item())
+            q_t = (
+                np.sqrt(abar) * q0_all
+                + np.sqrt(max(0.0, 1.0 - abar)) * torch.randn(q0_all.shape, generator=gen)
+            )
+            z_t = latent_scaler.torch_denorm(q_t)
+            lam = torch.full((take,), float(schedule.lambda_at(int(t), num_timesteps)))
+            x = forward(z_t, polys, lam)
+            flat = x.to(torch.float64).reshape(-1, 2)
+            total += flat.sum(dim=0).numpy()
+            total_sq += (flat * flat).sum(dim=0).numpy()
+            max_abs = max(max_abs, float(flat.abs().max()))
+            count += int(flat.shape[0])
+    if count == 0:
+        raise ScalerError("the gauge input scaler saw no samples")
+    mean = total / count
+    var = total_sq / count - mean * mean
+    if np.any(var <= 0.0) or not np.all(np.isfinite(var)):
+        raise ScalerError(f"degenerate gauge input statistics: mean={mean.tolist()} var={var.tolist()}")
+    std = np.sqrt(var)
+    diagnostics = {
+        "num_samples": int(q0_all.shape[0]),
+        "num_timesteps": int(ts.size),
+        "timesteps": [int(t) for t in ts],
+        "sample_seed": int(seed),
+        "lambda_max": float(schedule.lambda_max),
+        "num_points": int(count),
+        "mean": [float(v) for v in mean],
+        "std": [float(v) for v in std],
+        "max_abs": max_abs,
+    }
+    return CoordScaler(mean=mean, std=std), diagnostics
+
+
+@dataclass
+class TrajectoryScalers:
+    """The pair that must never be swapped."""
+
+    latent: CoordScaler
+    gauge_input: CoordScaler
+
+    def to_dict(self) -> dict:
+        return {"latent": self.latent.to_dict(), "gauge_input": self.gauge_input.to_dict()}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "TrajectoryScalers":
+        for key in ("latent", "gauge_input"):
+            if key not in data:
+                raise ScalerError(f"scaler record is missing {key!r}")
+        return cls(
+            latent=CoordScaler.from_dict(data["latent"]),
+            gauge_input=CoordScaler.from_dict(data["gauge_input"]),
+        )

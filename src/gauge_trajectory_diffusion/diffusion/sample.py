@@ -1,0 +1,167 @@
+"""DDIM sampling with one fixed polygon set per call.
+
+Two entry points, matching the two deployment modes:
+
+* :func:`sample_guided` — every point uses the same generic canvas polygon, so the model
+  can draw a path with only the map and the start/goal as conditions;
+* :func:`sample_with_corridors` — every point uses the polygon built from the searched
+  convex corridor, with the *same* trained network.
+
+The polygon set is captured once and never swapped inside the DDIM loop: a sampler that
+changes constraints halfway would be optimising an objective that does not exist.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+
+from gauge_polygon_star.diffusion.ddim import ddim_sample
+
+from ..geometry.corridor_constraints import (
+    HalfspaceSet,
+    broadcast_polygon,
+    build_pointwise_polygons,
+)
+from ..geometry.pointwise_gauge import PointwisePolygons, forward, gauge_values
+from ..utils.coordinate_transform import MapGeometry
+
+DEFAULT_STEPS = 50
+ENDPOINT_TOLERANCE = 1e-5
+
+
+class SamplingError(ValueError):
+    """Raised when sampling is asked for an inconsistent shape or an illegal endpoint."""
+
+
+def generic_polygon(
+    geom: MapGeometry,
+    num_points: int,
+    batch: int = 1,
+    margin: float = 0.05,
+) -> PointwisePolygons:
+    """A rectangle inset from the map border, shared by every trajectory point."""
+    if not 0.0 <= margin < 0.5:
+        raise SamplingError(f"margin must be in [0, 0.5), got {margin}")
+    xmin, ymin, xmax, ymax = geom.extent
+    inset = margin * geom.span
+    spec = HalfspaceSet.rectangle(xmin + inset, ymin + inset, xmax - inset, ymax - inset)
+    return broadcast_polygon(spec, num_points, batch=batch)
+
+
+def polygons_from_corridors(corridors, batch: int = 1, min_inradius: float = 1e-3) -> PointwisePolygons:
+    """``P_1 = C_1``, ``P_i = C_{i-1} ∩ C_i``, ``P_N = C_{N-1}``."""
+    return build_pointwise_polygons(corridors, min_inradius=min_inradius).as_torch(batch=batch)
+
+
+@dataclass
+class SampleResult:
+    trajectory: torch.Tensor          # (B, N, 2) physical
+    q0: torch.Tensor                  # (B, N, 2) standardised latent, before decode
+    raw_trajectory: torch.Tensor      # decode before endpoint restoration
+    polygons: PointwisePolygons       # the single set used for the whole loop
+    steps: int
+
+
+@torch.no_grad()
+def sample(
+    model,
+    process,
+    batch,
+    polygons: PointwisePolygons,
+    *,
+    steps: int = DEFAULT_STEPS,
+    eta: float = 0.0,
+    generator: torch.Generator | None = None,
+    restore_endpoints: bool = True,
+) -> SampleResult:
+    """Run DDIM from noise to a physical trajectory under one fixed polygon set."""
+    if polygons.batch not in (1, batch.batch):
+        raise SamplingError(
+            f"polygon batch must be 1 or {batch.batch}, got {polygons.batch}"
+        )
+    if polygons.points != batch.num_points:
+        raise SamplingError(
+            f"polygons have {polygons.points} points but the batch has {batch.num_points}"
+        )
+    polys = polygons.expand(batch.batch)
+    mask = batch.sample_mask
+
+    def denoise_fn(x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        u_t, x_t, _lam, progress = process.denoise_input(x, t, polys)
+        return model(
+            u_t,
+            x_t,
+            t,
+            progress,
+            batch.map_occ,
+            batch.map_sdf,
+            batch.start_goal,
+            batch.map_meta,
+            mask,
+        )
+
+    q0 = ddim_sample(
+        denoise_fn,
+        (batch.batch, batch.num_points, 2),
+        process.diffusion,
+        steps=int(steps),
+        eta=float(eta),
+        generator=generator,
+        dtype=batch.trajectory_gt.dtype,
+        device=batch.trajectory_gt.device,
+    )
+    raw = process.decode(q0, polys)
+    trajectory = raw
+    if restore_endpoints:
+        trajectory = restore_start_goal(raw, batch.start_goal, polys)
+    return SampleResult(
+        trajectory=trajectory, q0=q0, raw_trajectory=raw, polygons=polys, steps=int(steps)
+    )
+
+
+def sample_guided(
+    model, process, batch, *, steps: int = DEFAULT_STEPS, margin: float = 0.05, **kwargs
+) -> SampleResult:
+    """Mode A: one generic canvas polygon for every point."""
+    polygons = generic_polygon(batch.map_meta, batch.num_points, batch.batch, margin)
+    return sample(model, process, batch, polygons, steps=steps, **kwargs)
+
+
+def sample_with_corridors(
+    model, process, batch, corridors, *, steps: int = DEFAULT_STEPS, **kwargs
+) -> SampleResult:
+    """Mode B: the real per-point corridor polygons, sampled independently."""
+    polygons = polygons_from_corridors(corridors, batch=batch.batch)
+    return sample(model, process, batch, polygons, steps=steps, **kwargs)
+
+
+def restore_start_goal(
+    trajectory: torch.Tensor,
+    start_goal: torch.Tensor,
+    polygons: PointwisePolygons,
+    tolerance: float = ENDPOINT_TOLERANCE,
+) -> torch.Tensor:
+    """Write the exact endpoints, then verify — never clip.
+
+    Restoring the endpoint is not a geometric repair: a point is copied from the task
+    condition and then checked against its own polygon.  If the result is outside, the
+    sample is rejected; silently clamping it would hide exactly the failure the corridor
+    construction is supposed to prevent.
+    """
+    out = trajectory.clone()
+    out[:, 0] = start_goal[:, 0]
+    out[:, -1] = start_goal[:, 1]
+    g = gauge_values(out, polygons)
+    first = g[:, 0]
+    last = g[:, -1]
+    bad = (first > 1.0 + tolerance) | (last > 1.0 + tolerance)
+    if bool(bad.any()):
+        index = int(bad.nonzero()[0])
+        raise SamplingError(
+            f"sample {index}: restored start/goal is outside its polygon "
+            f"(g_start = {float(first[index]):.6f}, g_goal = {float(last[index]):.6f}); "
+            "the corridor does not contain the task endpoint"
+        )
+    return out
