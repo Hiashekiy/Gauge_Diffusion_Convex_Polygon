@@ -18,10 +18,6 @@ CONFIG_DIR = PACKAGE_ROOT / "configs"
 OUTPUT_DIR = EXPERIMENT_ROOT / "outputs" / "gauge_polygon_star"
 
 
-def resolve_repo_root() -> Path:
-    return EXPERIMENT_ROOT
-
-
 def set_seed(seed: int) -> None:
     """Seed every RNG we use (python, numpy, torch if available)."""
     import random

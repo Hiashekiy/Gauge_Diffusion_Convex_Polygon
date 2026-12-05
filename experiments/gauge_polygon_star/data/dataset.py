@@ -7,8 +7,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import Dataset
-
 from ..geometry.polygon import CANVAS_SIZE
 from ..models.condition_encoder import N_GLOBAL
 
@@ -136,26 +134,6 @@ def load_split(path: str | Path, canvas_size: float = CANVAS_SIZE, name: str | N
         globals=torch.from_numpy(glob),
         canvas_size=canvas_size,
     )
-
-
-class StarConditionDataset(Dataset):
-    """Thin torch Dataset wrapper (reference implementation / debugging)."""
-
-    def __init__(self, split: SplitData) -> None:
-        self.split = split
-
-    def __len__(self) -> int:
-        return self.split.n
-
-    def __getitem__(self, i: int) -> dict:
-        return {
-            "index": i,
-            "edge_feats": self.split.edge_feats[i],
-            "edge_mask": self.split.edge_mask[i],
-            "globals": self.split.globals[i],
-            "star": torch.from_numpy(self.split.arrays["star_vertices"][i].astype(np.float32)),
-            "latent": torch.from_numpy(self.split.arrays["latent_vertices"][i].astype(np.float32)),
-        }
 
 
 def build_condition_single(

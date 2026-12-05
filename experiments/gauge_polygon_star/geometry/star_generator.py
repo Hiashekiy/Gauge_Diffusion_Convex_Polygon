@@ -17,7 +17,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .gauge import Gauge
-from .polygon import CANVAS_SIZE
 
 RHO: float = float(np.sin(np.deg2rad(18.0)) / np.sin(np.deg2rad(54.0)))  # 0.381966...
 RAY_EPS: float = 1e-10
@@ -156,16 +155,3 @@ def generate_star(
     return star
 
 
-def star_from_polygon(poly, theta: float, alpha: float, **kwargs) -> StarTarget:
-    return generate_star(poly.to_gauge(), theta, alpha, **kwargs)
-
-
-def star_vertices_for_condition(
-    gauge: Gauge, theta: float, alpha: float, min_radius: float = 0.0
-) -> np.ndarray:
-    return generate_star(gauge, theta, alpha, min_radius=min_radius).vertices
-
-
-def outline_scale(star: StarTarget, canvas_size: float = CANVAS_SIZE) -> float:
-    """Normalised star size (outer radius / canvas) for reporting."""
-    return star.outer_radius / canvas_size

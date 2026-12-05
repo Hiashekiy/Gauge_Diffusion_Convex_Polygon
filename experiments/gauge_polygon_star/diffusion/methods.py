@@ -171,14 +171,3 @@ def decode(
     report["max_gauge_after_decode"] = float(g_after.max())
     report["max_abs_latent"] = float(np.abs(z).max())
     return stars, report
-
-
-def encode_stars(method: str, stars: np.ndarray, ctx: DecodeContext, scaler: CoordScaler) -> np.ndarray:
-    """Physical star vertices -> standardised diffusion variable."""
-    stars = np.asarray(stars, dtype=np.float64)
-    if not uses_latent_target(method):
-        return scaler.norm(stars)
-    out = np.empty_like(stars)
-    for i in range(stars.shape[0]):
-        out[i] = Gauge(ctx.halfspaces[i]).inverse(stars[i])
-    return scaler.norm(out)

@@ -121,10 +121,6 @@ def polygon_area(vertices: np.ndarray) -> float:
     return abs(signed_area(vertices))
 
 
-def is_ccw(vertices: np.ndarray) -> bool:
-    return signed_area(vertices) > 0.0
-
-
 def _as_vertex_array(vertices: Iterable[Sequence[float]]) -> np.ndarray:
     arr = np.asarray(vertices, dtype=np.float64)
     if arr.ndim != 2 or arr.shape[1] != 2:

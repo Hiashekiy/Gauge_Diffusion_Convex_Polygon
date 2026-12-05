@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Sequence
 
 import numpy as np
 
@@ -528,27 +528,6 @@ def figure_run_curve(log_csv: str | Path, path, title: str = "") -> Path:
     ax.legend(fontsize=8)
     if title:
         ax.set_title(title, fontsize=9.5)
-    fig.tight_layout()
-    return _save(fig, path)
-
-
-def figure_latent_distribution(latent_pts: np.ndarray, polygons: Iterable, path,
-                               n_polygons: int = 12) -> Path:
-    """Latent scatter per polygon (shows how the gauge map rescales space)."""
-    polys = list(polygons)[:n_polygons]
-    cols = 4
-    rows = int(np.ceil(len(polys) / cols))
-    fig, axes = plt.subplots(rows, cols, figsize=(3.3 * cols, 3.3 * rows))
-    axes = np.atleast_1d(axes).ravel()
-    for ax, (poly, pts) in zip(axes, zip(polys, latent_pts)):
-        ax.plot(pts[:, 0], pts[:, 1], ".", ms=1.5, alpha=0.4, color=STAR_COLOR)
-        ax.add_patch(_poly_patch(poly, facecolor="none", edgecolor=POLY_EDGE, lw=1.0))
-        ax.set_aspect("equal")
-        ax.set_title(f"m={poly.m}  |z|max={np.linalg.norm(pts, axis=1).max():.0f}", fontsize=8)
-        ax.tick_params(labelsize=6)
-    for ax in axes[len(polys):]:
-        ax.axis("off")
-    fig.suptitle("latent coordinates z = F_P^{-1}(x) for interior samples", fontsize=10)
     fig.tight_layout()
     return _save(fig, path)
 
