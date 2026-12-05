@@ -13,7 +13,7 @@
 
 ```powershell
 $env:PYTHONPATH="."
-python -m experiments.gauge_polygon_star.evaluation.export_results
+python -m gauge_polygon_star.evaluation.export_results
 ```
 
 `index.json` 记录每个导出文件的**原始路径 + SHA256 + 字节数**，以及导出时的 git SHA 与 Python 环境，

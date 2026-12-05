@@ -27,14 +27,14 @@
 
 ```powershell
 $env:PYTHONPATH="."
-python -m experiments.gauge_polygon_star.repair.inventory        # Phase 0
-python -m experiments.gauge_polygon_star.repair.ddim_sweep       # Phase 1  (~10 min)
-python -m experiments.gauge_polygon_star.repair.latent_geometry  # Phase 2  (~1 min)
-python -m experiments.gauge_polygon_star.repair.regression       # Phase 3  (~40 min)
-python -m experiments.gauge_polygon_star.repair.procrustes       # Phase 4  (~2 min)
-python -m experiments.gauge_polygon_star.repair.schedule_audit   # Phase 5  (<1 min)
-python -m experiments.gauge_polygon_star.repair.report           # 汇总
-python -m experiments.gauge_polygon_star.repair.export           # -> results/repair/
+python -m gauge_polygon_star.repair.inventory        # Phase 0
+python -m gauge_polygon_star.repair.ddim_sweep       # Phase 1  (~10 min)
+python -m gauge_polygon_star.repair.latent_geometry  # Phase 2  (~1 min)
+python -m gauge_polygon_star.repair.regression       # Phase 3  (~40 min)
+python -m gauge_polygon_star.repair.procrustes       # Phase 4  (~2 min)
+python -m gauge_polygon_star.repair.schedule_audit   # Phase 5  (<1 min)
+python -m gauge_polygon_star.repair.report           # 汇总
+python -m gauge_polygon_star.repair.export           # -> results/repair/
 ```
 
 产物先写入 `outputs/repair_no_retrain/`（git-ignored），再由 `export.py` 压缩导出到本目录。

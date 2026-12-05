@@ -2,6 +2,10 @@
 #       the committed, text-diffable evidence bundle lives in results/
 outputs/
 
+# ---- datasets (regenerate with python scripts/generate_dataset.py) ----
+data/dataset_*/
+data/*.npz
+
 # ---- python ----
 __pycache__/
 *.py[cod]

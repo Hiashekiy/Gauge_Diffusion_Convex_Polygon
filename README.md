@@ -16,52 +16,64 @@
 | 安全性 | Gauge **0% 越界 / 余量 +1.0~+3.7 px**；Raw 0–13.0% 越界（α 越大越糟）；Projection 余量**恒为 0**（贴墙） |
 | 代价 | Gauge 形状精度比 Raw 差 **4.4 倍**，且两者**都已吃满各自的表征上限**（1.93 / 0.46 px）→ 差距源于**逆映射潜空间的条件数**，不是训练不足 |
 
-完整推理、图表与诚实清单见 **[`experiments/gauge_polygon_star/REPORT.md`](experiments/gauge_polygon_star/REPORT.md)**。
+完整推理、图表与诚实清单见 **[`src/gauge_polygon_star/REPORT.md`](src/gauge_polygon_star/REPORT.md)**。
 
 ## 目录结构
 
 ```text
 .
-├── docs/                       实验规范（原始需求）
-├── experiments/gauge_polygon_star/   全部源代码（见其 README）
-│   ├── geometry/               多边形校验、半空间、Gauge、星形、随机多边形
-│   ├── data/                   数据集生成与加载、20 个手绘多边形
-│   ├── models/                 条件编码器、MLP denoiser、坐标标准化
-│   ├── diffusion/              cosine 调度、DDIM、三种方法、训练、采样
-│   ├── evaluation/             Phase A 验收、指标、I/OOD 评测、α 压力测试、
-│   │                           主方法图组、条件数与天花板分析、结果导出
-│   ├── demo/app.py             Tkinter 交互画布（模型 + Oracle + 安全检查）
-│   ├── infer.py                用户多边形 CLI
-│   ├── tests/                  72 个 pytest 用例
-│   ├── configs/                data / gauge_ddpm / baseline_ddpm / ablation
-│   ├── README.md               代码结构与复现命令
-│   └── REPORT.md               实验报告（交付主体）
-├── results/                    可提交的文本证据包（JSON/CSV/关键图，见其 README）
-├── outputs/                    工作产物：数据集、checkpoint、全部图表与日志（git-ignore）
+├── src/gauge_polygon_star/      核心包（可 pip install -e .）
+│   ├── geometry/                多边形校验、半空间、Gauge、星形、随机采样
+│   ├── data/                    数据集生成与加载
+│   ├── models/                  条件编码器、MLP denoiser、坐标标准化
+│   ├── diffusion/               cosine 调度、DDIM、方法定义、训练、采样
+│   ├── evaluation/              验收、指标、评测、压测、报告、结果导出
+│   ├── repair/                  旧 checkpoint 的修复与分析管线
+│   ├── demo/app.py              Tkinter 交互画布
+│   ├── infer.py                 单多边形推理
+│   ├── utils.py                 路径常量、种子、运行目录、provenance
+│   ├── README.md                代码结构与复现命令
+│   └── REPORT.md                实验报告（交付主体）
+├── scripts/                     命令行入口（每项一个薄壳，见 scripts 列表）
+│   └── repair/                  修复管线入口
+├── tests/                       pytest 用例（含 synthetic fixture）
+├── configs/                     data / gauge_ddpm / baseline_ddpm / ablation / gauge_time_varying
+├── data/                        数据集（git-ignore，可用 scripts/generate_dataset.py 重建）+ 手绘多边形
+├── outputs/                     运行产物：runs / eval / demo（git-ignore）
+├── results/                     可提交的文本证据包（JSON/CSV/关键图，见其 README）
+├── docs/                        实验规范与中文报告
+├── conftest.py                  pytest 的 sys.path 引导
+├── pyproject.toml               包元数据（src 布局）
 └── requirements.txt
 ```
 
 ## 快速开始
 
 ```powershell
-$env:PYTHONPATH="."                       # 仓库根目录下执行
-E:\CondaEnvData\envs\GGMPC\python.exe -m pytest experiments/gauge_polygon_star/tests -q
+# 所有命令都在仓库根目录执行；scripts/ 自带 sys.path 引导，无需 PYTHONPATH
+E:\CondaEnvData\envs\GGMPC\python.exe scripts\generate_dataset.py      # 生成 data/dataset_<时间戳>
+E:\CondaEnvData\envs\GGMPC\python.exe scripts\train.py --config gauge_time_varying `
+  --method gauge_time_varying --seed 0 --dataset data/dataset_20261205_015955
+E:\CondaEnvData\envs\GGMPC\python.exe scripts\evaluate.py --dataset data/dataset_20261205_015955 `
+  --runs outputs/runs --splits test,ood
+
+E:\CondaEnvData\envs\GGMPC\python.exe -m pytest tests -q                 # 243 个用例
 ```
 
 复现完整实验（几何验收 → 数据集 → 训练 → 评测 → Demo）见
-[`experiments/gauge_polygon_star/README.md`](experiments/gauge_polygon_star/README.md) §3。
+[`src/gauge_polygon_star/README.md`](src/gauge_polygon_star/README.md) §3。
 
 已有产物直接可用：
 
 ```powershell
-# 用示例多边形跑一次推理（自动挑选最好的 gauge checkpoint）
-python -m experiments.gauge_polygon_star.infer `
-  --polygon-json experiments/gauge_polygon_star/data/user_polygon_example.json `
+# 用示例多边形跑一次推理（自动挑选最好的 checkpoint）
+python scripts/infer.py `
+  --polygon-json data/user_polygon_example.json `
   --checkpoint auto --theta-deg 90 --alpha 0.80 --seed 123 `
-  --output outputs/gauge_polygon_star/user_polygon_demo
+  --output outputs/user_polygon_demo
 
 # 交互画布：左键加点，双击/右键闭合，Generate 调模型，Oracle 出解析对照
-python -m experiments.gauge_polygon_star.demo.app --checkpoint auto
+python scripts/demo.py --checkpoint auto
 ```
 
 ## 环境

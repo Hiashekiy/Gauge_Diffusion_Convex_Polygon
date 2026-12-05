@@ -126,7 +126,7 @@ checkpoint 保留原有的 scaler 字段，另加 latent_scaler、gauge_input_sc
 | 7bb0fd5 | Randomise star placement inside the constraint polygon（数据集重构） |
 | e821a9e | Condition on the star centre: globals 8 -> 10 |
 
-核心文件：geometry/gauge.py、geometry/gauge_torch.py、geometry/star_placement.py、diffusion/gauge_schedule.py、diffusion/time_varying.py、diffusion/train.py、diffusion/sample.py、diffusion/methods.py、models/denoiser.py、models/condition_encoder.py、configs/gauge_time_varying.yaml。测试：experiments/gauge_polygon_star/tests/ 下 9 个相关模块，全套 243 passed。
+核心文件：geometry/gauge.py、geometry/gauge_torch.py、geometry/star_placement.py、diffusion/gauge_schedule.py、diffusion/time_varying.py、diffusion/train.py、diffusion/sample.py、diffusion/methods.py、models/denoiser.py、models/condition_encoder.py、configs/gauge_time_varying.yaml。测试：tests/ 下 9 个相关模块，全套 243 passed。
 
 ---
 
@@ -139,7 +139,7 @@ checkpoint 保留原有的 scaler 字段，另加 latent_scaler、gauge_input_sc
 3. 过滤：min_gauge_complement >= 0.15、|latent| <= 400、alpha ∈ [0.55, 0.85] 之外的重采；
 4. 记录 star_center，供条件化使用。
 
-生成结果（outputs/gauge_polygon_star/data/dataset_20261205_015955，约 130 s）：
+生成结果（data/dataset_20261205_015955，约 130 s）：
 
 | split | 行数 | 多边形数 | 行/多边形 |
 |---|---|---|---|
@@ -178,9 +178,9 @@ checkpoint 保留原有的 scaler 字段，另加 latent_scaler、gauge_input_sc
 
 79 steps/epoch（20003 行 / 256）。命令：
 
-    python -u -m experiments.gauge_polygon_star.diffusion.train \
+    python -u -m gauge_polygon_star.diffusion.train \
       --config gauge_time_varying --method gauge_time_varying --seed S \
-      --dataset outputs/gauge_polygon_star/data/dataset_20261205_015955 \
+      --dataset data/dataset_20261205_015955 \
       --epochs 5000 --no-early-stop
 
 ### 3.2 三个种子的结果
@@ -393,12 +393,12 @@ outputs/_eval_tv/viz_generic_steps.py：包装 bundle.denoise_fn 记录每一步
 ## 8. 复现
 
     # 1) 数据集（约 130 s）
-    python -u -m experiments.gauge_polygon_star.data.generate_dataset
+    python -u -m gauge_polygon_star.data.generate_dataset
 
     # 2) 训练（每种子约 99 min / 5000 epoch，或 20 min / 900 epoch 早停）
-    python -u -m experiments.gauge_polygon_star.diffusion.train --config gauge_time_varying \
+    python -u -m gauge_polygon_star.diffusion.train --config gauge_time_varying \
       --method gauge_time_varying --seed 2 \
-      --dataset outputs/gauge_polygon_star/data/dataset_20261205_015955 \
+      --dataset data/dataset_20261205_015955 \
       --epochs 5000 --no-early-stop
 
     # 3) 逐样本评估（PYTHONPATH 必须是仓库根）
@@ -414,8 +414,8 @@ outputs/_eval_tv/viz_generic_steps.py：包装 bundle.denoise_fn 记录每一步
 
 | 内容 | 路径 |
 |---|---|
-| 数据集 | outputs/gauge_polygon_star/data/dataset_20261205_015955 |
-| seed0/1/2 运行 | outputs/gauge_polygon_star/runs/gauge_time_varying_s{0,1,2}_20261205_* |
+| 数据集 | data/dataset_20261205_015955 |
+| seed0/1/2 运行 | outputs/runs/gauge_time_varying_s{0,1,2}_20261205_* |
 | 逐样本评估 | outputs/_eval_tv/center_5k/eval_report.json + curves.png |
 | 通用约束 | outputs/_eval_tv/generic_center/generic_center.png + generic_center_report.json |
 | 逐步轨迹 | outputs/_eval_tv/viz_generic/trajectory_all.png + generic_trajectory_summary.json |

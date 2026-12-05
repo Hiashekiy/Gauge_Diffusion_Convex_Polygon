@@ -1,7 +1,7 @@
 # Gauge-Diffusion：任意凸多边形内五角星生成实验
 
 **交付对象：** DSH\
-**建议目录：** `experiments/gauge_polygon_star/`\
+**建议目录：** `src/gauge_polygon_star/`\
 **实验性质：** 独立理论验证，不接入或修改 GeoPath-Diffuser 主干。
 
 ## 0. 目标与范围
@@ -473,7 +473,7 @@ sample_id / seed min_boundary_margin max_latent_norm
     同时提供 CLI：
 
     ```bash
-    python -m experiments.gauge_polygon_star.infer \
+    python scripts/infer.py \
       --polygon-json path/to/polygon.json \
       --checkpoint path/to/checkpoint.pt \
       --theta-deg 90 \

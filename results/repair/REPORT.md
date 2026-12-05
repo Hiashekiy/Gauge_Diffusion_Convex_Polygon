@@ -196,14 +196,14 @@ B 类说明：只有 δ→0 时才有 10⁴–10⁵ 量级的放大；**训练�
 
 ```powershell
 $env:PYTHONPATH="."
-python -m pytest experiments/gauge_polygon_star/tests -q          # 100 passed
-python -m experiments.gauge_polygon_star.repair.inventory        # Phase 0
-python -m experiments.gauge_polygon_star.repair.ddim_sweep       # Phase 1
-python -m experiments.gauge_polygon_star.repair.latent_geometry  # Phase 2
-python -m experiments.gauge_polygon_star.repair.regression       # Phase 3
-python -m experiments.gauge_polygon_star.repair.procrustes       # Phase 4
-python -m experiments.gauge_polygon_star.repair.schedule_audit   # Phase 5
-python -m experiments.gauge_polygon_star.repair.report           # 生成本文件
+python -m pytest tests -q          # 100 passed
+python -m gauge_polygon_star.repair.inventory        # Phase 0
+python -m gauge_polygon_star.repair.ddim_sweep       # Phase 1
+python -m gauge_polygon_star.repair.latent_geometry  # Phase 2
+python -m gauge_polygon_star.repair.regression       # Phase 3
+python -m gauge_polygon_star.repair.procrustes       # Phase 4
+python -m gauge_polygon_star.repair.schedule_audit   # Phase 5
+python -m gauge_polygon_star.repair.report           # 生成本文件
 ```
 
 ## 10. 文件清单

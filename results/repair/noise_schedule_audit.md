@@ -41,5 +41,5 @@
 ## 3. 复现
 
 ```powershell
-python -m experiments.gauge_polygon_star.repair.schedule_audit
+python -m gauge_polygon_star.repair.schedule_audit
 ```
