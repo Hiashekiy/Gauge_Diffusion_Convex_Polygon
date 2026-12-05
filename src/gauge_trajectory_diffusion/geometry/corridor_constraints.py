@@ -116,7 +116,8 @@ class HalfspaceSet:
         d = self.offsets - self.normals @ c
         if np.any(d <= 0.0):
             raise CorridorError("centre is not strictly inside the half-space set")
-        return (np.asarray(points, dtype=np.float64) - c) @ self.normals.T @ np.diag(1.0 / d)
+        faces = (np.asarray(points, dtype=np.float64) - c) @ (self.normals / d[:, None]).T
+        return faces.max(axis=-1)
 
     def max_violation(self, points: np.ndarray) -> np.ndarray:
         """``max_j (n_j^T x - b_j)_+``, zero when the point is inside."""

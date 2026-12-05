@@ -15,10 +15,15 @@ map:
   height: 256
   width: 256
   resolution: 0.05
+  origin_x: 0.0
+  origin_y: 0.0
   occupancy_channels: 1
   sdf_channels: 1
   multi_scale: [8, 16, 32]
   hidden_dim: 256
+  # metres mapped to one unit of the positional encoding; tokens use physical
+  # coordinates, so this constant must not depend on the field of view
+  pos_reference: 10.0
 
 model:
   hidden_dim: 256
@@ -54,8 +59,19 @@ loss:
   map_weight: 0.1
   snr_weighting: true
   snr_reference: 1.0
+  # soft hinge during training, not a certification: the final check uses the block below
   safe_clearance: 0.1
   map_samples_per_segment: 4
+
+validation:
+  # radius of the robot body; collision checks require sdf >= robot_radius + safe_clearance.
+  # Either set this to the real radius or pre-inflate the SDF, never both silently.
+  robot_radius: 0.0
+  safe_clearance: 0.1
+  # collision sampling step as a fraction of the map resolution, and the exact raster
+  # traversal that catches obstacles thinner than that step
+  collision_spacing_fraction: 0.5
+  use_occupancy_traversal: true
 
 training:
   lr: 0.0001

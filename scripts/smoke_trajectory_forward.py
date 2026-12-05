@@ -42,7 +42,8 @@ def build(num_points: int, seed: int = 0):
     polys = batch.polys()
     z0 = inverse(batch.trajectory_gt, polys, lam=1.0)
     latent = fit_latent_scaler(z0)
-    lambda_max, diagnostics = calibrate_lambda_max(diffusion, z0, latent, polys)
+    q0 = latent.torch_norm(z0)
+    lambda_max, diagnostics = calibrate_lambda_max(diffusion, q0, latent, polys)
     schedule = build_schedule(diffusion, lambda_max, diagnostics=diagnostics)
     gauge_input, scaler_diagnostics = fit_gauge_input_scaler(
         diffusion, schedule, latent, z0, polys, timesteps=8, max_samples=2048

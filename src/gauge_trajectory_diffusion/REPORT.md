@@ -64,8 +64,8 @@ tests/trajectory/{conftest,test_pointwise_gauge,test_network_shapes,
 | --- | --- | --- |
 | `u_t` / `x_t` / `ε̂` | (2,128,2) | (2,256,2) |
 | Map tokens | (2,1344,256) | (2,1344,256) |
-| 单次去噪前向 | 125.6 ms | 140.6 ms |
-| 合成数据标定的 λ_max | 2714.3 | 2855.1 |
+| 单次去噪前向 | 119.7 ms | 147.7 ms |
+| 合成数据标定的 λ_max | 2810.3 | 2760.8 |
 | 4 步 DDIM 输出 | (2,128,2)，有限 | (2,256,2)，有限 |
 
 λ_max 每个 N 单独标定（`max(10, 99·Q_0.99(G))`），这里只是合成几何的结果，**不是**本项目
@@ -73,8 +73,8 @@ tests/trajectory/{conftest,test_pointwise_gauge,test_network_shapes,
 
 ## 5. 测试结果
 
-`PYTHONPATH=src python -m pytest tests -q` → **289 passed in 22.5 s**
-（既有 243 个 + 新增 46 个，无回归、无跳过）。
+`PYTHONPATH=src python -m pytest tests -q` → **304 passed in 17.2 s**
+（既有 243 个 + 新增 46 个 + 审查回归 15 个，无回归、无跳过）。
 
 新增 46 个用例覆盖规格 16.1–16.7：
 
@@ -87,6 +87,23 @@ tests/trajectory/{conftest,test_pointwise_gauge,test_network_shapes,
 | 16.5 扩散/缩放器 | λ_0=1、λ_{T-1}=λ_max、λ 单调；DDIM 只更新 q；两套 scaler 独立；网络输入是 Gauge 像而非潜变量；整轮采样只用一套多边形 | 8 passed |
 | 16.6 损失 | mask 归一化；Huber 分段；地图损失惩罚碰撞与越界；梯度回传到轨迹点；GT 用 λ=1、地图用 λ_t；返回 loss/loss_epsilon/loss_gt/loss_map/snr_weight/lambda_t；SNR 权重公式与开关 | 9 passed |
 | 16.7 凸走廊 | 相邻交集非退化；逐点多边形等于相邻走廊交集；安全样本全过；点越界/端点漂移被拒；凸走廊内任意线段在走廊内；出走廊线段被检出；空交集被拒 | 9 passed |
+
+### 5.1 外部审查发现并已修复的问题
+
+审查（2026-12-05）在远程分支 `00030d4` 上提出 6 个确定性问题，全部复核属实并已修复：
+
+| # | 问题 | 修复 | 回归测试 |
+| --- | --- | --- | --- |
+| 1 | `training_losses` 用 CPU 默认设备抽 `t`/`ε`，CUDA 上 `q_sample` 设备不一致 | 新增 `TrajectoryDiffusionProcess.draw_noise`：按 `q0.device` 抽（generator 在 CPU 时先抽后搬） | `test_draw_noise_*`（3 个，含 2 个 CUDA 跳过用例）+ `test_training_losses_run_on_cuda` |
+| 2 | `sample()` 未把多边形移到 batch 设备/精度 | 入口只在设备或精度不一致时 `.to()`（保持对象身份） | `test_sample_moves_polygons_to_the_state_dtype` |
+| 3 | 冒烟脚本把未标准化的 `Z_0` 当作 `q_0` 传给 `calibrate_lambda_max` | 改为 `q0 = latent.torch_norm(z0)`（与 conftest 一致），λ_max 数值已重跑 | 冒烟重跑：λ_max 2810.3 / 2760.8 |
+| 4 | Map Token 位置编码用归一化 `[0,1]` 网格且 y 方向翻转，与物理坐标声明不符 | 新增 `feature_physical_coordinates(geom, h, w)`：按 cell 中心的物理米制坐标编码，y 向上，原点/分辨率/视野无关 | `test_position_code_*`（2 个）+ `test_map_tokens_depend_on_the_map_origin` |
+| 5 | 碰撞检查固定 8 个采样点，与线段长度/分辨率无关 | 默认按 `0.5×resolution` 自适应采样；新增栅格 `segment_occupancy_hit`（Amanatides-Woo 逐格遍历）检测窄障碍；`safe_clearance` 与 `robot_radius` 相加为所需净距 | `test_segment_traversal_catches_a_one_cell_obstacle`、`test_fixed_count_sampling_would_have_missed_that_cell`、`test_required_clearance_adds_the_robot_radius`、`test_validation_flags_an_occupied_segment` |
+| 6 | `HalfspaceSet.gauge()` 返回逐面矩阵而非 `max_j` | 取 `.max(axis=-1)`，与 `g_P` 定义一致 | `test_halfspace_set_gauge_returns_the_max_face` |
+
+同时补了逐样本走廊接口（`polygons_from_corridors` 接受"每样本一套走廊"，按 Jmax 补齐），
+修复了第 3 项带来的 λ_max 变化，并新增 `validation:` 配置块（`robot_radius`、`safe_clearance`、
+`collision_spacing_fraction`、`use_occupancy_traversal`）与 `map.pos_reference`。
 
 关键实现细节（容易被误判的两点）：
 
@@ -112,3 +129,7 @@ tests/trajectory/{conftest,test_pointwise_gauge,test_network_shapes,
 4. 未做 λ 消融、未对比 raw/静态 baseline、未做去噪器参数量/层数的消融。
 5. 未与旧五角星时变实验做同分布对照（数据分布不同，不能直接比指标）。
 6. 地图编码只验证了坐标对齐与形状，没有验证 occupancy/SDF 两路特征是否真的被学到。
+7. CUDA 用例已写好但本机无 GPU，只有 CPU 路径实测；首次真机训练前应跑一遍 GPU 冒烟。
+8. 通用多边形与训练走廊的输入分布差异仍未诊断（固定噪声、对比多个 t 的 `x_t`/`u_t` 统计）。
+9. 推理仍复用 `TrajectoryBatch`（要求 `trajectory_gt`），尚未拆出只含地图/起终点的条件批次。
+10. `corridors_along_polyline` 是固定宽度矩形管道，不是绕障走廊；真实数据集接入前必须替换。

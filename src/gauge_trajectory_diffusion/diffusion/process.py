@@ -159,6 +159,34 @@ class TrajectoryDiffusionProcess:
             return torch.ones_like(t, dtype=torch.float32)
         return torch.clamp(self.snr(t) / float(self.losses.snr_reference), max=1.0).to(torch.float32)
 
+    # --------------------------------------------------------------- sampling
+    def draw_noise(
+        self,
+        batch_size: int,
+        num_points: int,
+        reference: torch.Tensor,
+        generator: torch.Generator | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Timesteps and noise drawn on ``reference``'s device.
+
+        A generator only feeds draws on its own device, so a CPU generator with a CUDA
+        state would raise in ``torch.randint``.  Draw where the generator lives and move
+        the result afterwards instead of failing on a device mismatch.
+        """
+        device = reference.device
+        draw_device = generator.device if generator is not None else device
+        t = torch.randint(
+            0, self.num_timesteps, (batch_size,), device=draw_device, generator=generator
+        )
+        eps = torch.randn(
+            (batch_size, num_points, 2), device=draw_device, generator=generator,
+            dtype=reference.dtype,
+        )
+        if draw_device != device:
+            t = t.to(device)
+            eps = eps.to(device)
+        return t, eps
+
     # ----------------------------------------------------------------- losses
     def training_losses(self, model, batch, generator: torch.Generator | None = None) -> dict:
         """One training step's losses.  Computes no gradient step — the caller decides."""
@@ -168,8 +196,7 @@ class TrajectoryDiffusionProcess:
 
         z0 = self.encode_target(batch)
         q0 = self.standardise(z0)
-        t = torch.randint(0, self.num_timesteps, (b,), generator=generator)
-        eps = torch.randn((b, n, 2), generator=generator, dtype=q0.dtype)
+        t, eps = self.draw_noise(b, n, q0, generator)
         q_t = self.diffusion.q_sample(q0, t, eps)
 
         u_t, x_t, lam, progress = self.denoise_input(q_t, t, polys)

@@ -22,6 +22,27 @@ from ..utils.coordinate_transform import MapGeometry
 from .embeddings import sinusoidal_2d
 
 DEFAULT_SCALES = (8, 16, 32)
+#: physical length that maps to one unit of the positional encoding (metres)
+DEFAULT_POS_REFERENCE = 10.0
+
+
+def feature_physical_coordinates(
+    geom: MapGeometry, height: int, width: int
+) -> torch.Tensor:
+    """Physical ``(x, y)`` of every cell centre, row-major, shape ``(height*width, 2)``.
+
+    A feature cell covers ``stride = geom.height / height`` map pixels; its centre sits
+    half a stride inside the block, which is the pixel centre the sampler also uses.
+    Row 0 is the top of the map, so ``y`` decreases as the row index grows.
+    """
+    stride_x = geom.width / float(width)
+    stride_y = geom.height / float(height)
+    rows = torch.arange(height, dtype=torch.float64)
+    cols = torch.arange(width, dtype=torch.float64)
+    x = (cols + 0.5) * stride_x * geom.resolution + geom.origin_x
+    y = (geom.height - (rows + 0.5) * stride_y) * geom.resolution + geom.origin_y
+    grid_y, grid_x = torch.meshgrid(y, x, indexing="ij")
+    return torch.stack([grid_x.reshape(-1), grid_y.reshape(-1)], dim=-1).to(torch.float32)
 
 
 class ConvNormAct(nn.Module):
@@ -84,12 +105,16 @@ class MapEncoder(nn.Module):
         base: int = 32,
         scales: tuple[int, ...] = DEFAULT_SCALES,
         groups: int = 8,
+        pos_reference: float = DEFAULT_POS_REFERENCE,
     ) -> None:
         super().__init__()
         if tuple(scales) != tuple(sorted(scales)):
             raise ValueError(f"scales must be ascending, got {scales}")
         if scales[0] != 8:
             raise ValueError(f"the fused branch is at 1/8 resolution, got scales {scales}")
+        if not pos_reference > 0.0:
+            raise ValueError(f"pos_reference must be positive, got {pos_reference}")
+        self.pos_reference = float(pos_reference)
         self.scales = tuple(int(s) for s in scales)
         self.hidden = int(hidden)
         self.occ = BranchEncoder(base, groups)
@@ -136,15 +161,14 @@ class MapEncoder(nn.Module):
                     f"map is {geom.height}x{geom.width}"
                 )
             features[scale] = level
-            tokens.append(self._tokens(level, scale))
+            tokens.append(self._tokens(level, scale, geom))
         return {"features": features, "tokens": torch.cat(tokens, dim=1)}
 
-    def _tokens(self, feature: torch.Tensor, scale: int) -> torch.Tensor:
+    def _tokens(self, feature: torch.Tensor, scale: int, geom: MapGeometry) -> torch.Tensor:
         """Flatten one scale and add the positional code of each cell's physical centre."""
         b, c, hf, wf = feature.shape
-        rows = torch.arange(hf, device=feature.device, dtype=feature.dtype)
-        cols = torch.arange(wf, device=feature.device, dtype=feature.dtype)
-        grid_v, grid_u = torch.meshgrid((rows + 0.5) / hf, (cols + 0.5) / wf, indexing="ij")
-        pos = sinusoidal_2d(grid_u.reshape(-1), grid_v.reshape(-1), c).reshape(1, hf * wf, c)
+        xy = feature_physical_coordinates(geom, hf, wf).to(device=feature.device, dtype=feature.dtype)
+        pos = sinusoidal_2d(xy[:, 0] / self.pos_reference, xy[:, 1] / self.pos_reference, c)
+        pos = pos.reshape(1, hf * wf, c)
         pos = self.pos_proj[self.scales.index(scale)](pos)
         return feature.reshape(b, c, hf * wf).transpose(1, 2) + pos

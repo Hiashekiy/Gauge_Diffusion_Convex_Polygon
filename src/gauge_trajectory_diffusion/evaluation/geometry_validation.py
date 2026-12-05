@@ -1,7 +1,21 @@
-"""Safety verification of a sampled trajectory against its point-wise constraints."""
+"""Safety verification of a sampled trajectory against its point-wise constraints.
+
+Three independent checks, with different strength:
+
+* **corridors** — ``x_i ∈ P_i ⊆ C_i`` together with convexity of ``C_i`` proves the
+  whole segment lies in ``C_i``; the sampled check here only confirms it.
+* **map clearance** — the SDF is evaluated at sub-cell spacing (half the map resolution
+  by default) plus both endpoints.  That is a dense sampling of a continuous field, so
+  it can miss an obstacle thinner than the sample step; the occupancy traversal below is
+  the exact check on the raster.
+* **occupancy** — Amanatides-Woo cell traversal visits every raster cell the segment
+  passes through, so a one-cell obstacle between two sample points is still found.  This
+  is exact with respect to the rasterised map, not with respect to the real world.
+"""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -16,6 +30,8 @@ from ..utils.map_sampling import sdf_with_outside_continuation
 DEFAULT_TOLERANCE = 1e-6
 #: endpoint restoration must be exact to this tolerance
 ENDPOINT_TOLERANCE = 1e-4
+#: collision sampling step, as a fraction of the map resolution
+DEFAULT_COLLISION_SPACING_FRACTION = 0.5
 
 
 @dataclass
@@ -26,6 +42,10 @@ class SafetyReport:
     min_inradius: float
     endpoint_error: float
     min_sdf: float
+    required_clearance: float = 0.0
+    occupancy_hits: int = 0
+    leaves_map: bool = False
+    collision_spacing: float = 0.0
     issues: list[str] = field(default_factory=list)
 
     @property
@@ -46,7 +66,11 @@ class SafetyReport:
 
     @property
     def collision_free(self) -> bool:
-        return self.min_sdf >= -DEFAULT_TOLERANCE
+        return (
+            self.min_sdf >= self.required_clearance - DEFAULT_TOLERANCE
+            and self.occupancy_hits == 0
+            and not self.leaves_map
+        )
 
     @property
     def ok(self) -> bool:
@@ -73,16 +97,92 @@ class SafetyReport:
             "min_inradius": self.min_inradius,
             "endpoint_error": self.endpoint_error,
             "min_sdf": self.min_sdf,
+            "required_clearance": self.required_clearance,
+            "occupancy_hits": self.occupancy_hits,
+            "leaves_map": self.leaves_map,
+            "collision_spacing": self.collision_spacing,
             "issues": list(self.issues),
         }
 
 
-def _segment_points(a: np.ndarray, b: np.ndarray, samples: int) -> np.ndarray:
-    """Interior points of one segment (endpoints are already checked separately)."""
+def _adaptive_points(a: np.ndarray, b: np.ndarray, spacing: float) -> np.ndarray:
+    """Points along one segment, at most ``spacing`` apart, excluding both endpoints."""
+    length = float(np.linalg.norm(b - a))
+    count = max(1, int(math.ceil(length / max(spacing, 1e-12))))
+    taus = (np.arange(count) + 0.5) / count
+    return a[None, :] * (1.0 - taus)[:, None] + b[None, :] * taus[:, None]
+
+
+def _fixed_points(a: np.ndarray, b: np.ndarray, samples: int) -> np.ndarray:
+    """Interior points of one segment at a fixed count (endpoints are checked separately)."""
     if samples <= 0:
         return np.empty((0, 2))
     taus = np.linspace(0.0, 1.0, int(samples) + 2)[1:-1]
     return a[None, :] * (1.0 - taus)[:, None] + b[None, :] * taus[:, None]
+
+
+def _world_to_pixel(p: np.ndarray, geom: MapGeometry) -> tuple[float, float]:
+    """Continuous pixel coordinates, the inverse of ``MapGeometry.pixel_to_physical``."""
+    col = (float(p[0]) - geom.origin_x) / geom.resolution - 0.5
+    row = geom.height - 0.5 - (float(p[1]) - geom.origin_y) / geom.resolution
+    return col, row
+
+
+def segment_occupancy_hit(
+    occupancy, p0: np.ndarray, p1: np.ndarray, geom: MapGeometry
+) -> tuple[bool, bool]:
+    """Traverse every raster cell the segment crosses; returns ``(hit, leaves_map)``.
+
+    Amanatides-Woo stepping, so the result does not depend on a sampling step: an
+    obstacle one cell wide is detected even when both endpoints sit in free space.
+    """
+    occ = np.asarray(occupancy)
+    if occ.ndim == 4:
+        occ = occ[0, 0]
+    elif occ.ndim == 3:
+        occ = occ[0]
+    if occ.ndim != 2:
+        raise ValueError(f"occupancy must be (H, W) up to (1, 1, H, W), got {occ.shape}")
+    height, width = occ.shape
+
+    col0, row0 = _world_to_pixel(p0, geom)
+    col1, row1 = _world_to_pixel(p1, geom)
+    # cell (r, c) covers u in [c, c+1], v in [r, r+1]
+    u0, v0 = col0 + 0.5, row0 + 0.5
+    u1, v1 = col1 + 0.5, row1 + 0.5
+
+    c, r = int(math.floor(u0)), int(math.floor(v0))
+    c_end, r_end = int(math.floor(u1)), int(math.floor(v1))
+    step_c = 1 if u1 > u0 else -1
+    step_r = 1 if v1 > v0 else -1
+    du, dv = abs(u1 - u0), abs(v1 - v0)
+
+    inf = float("inf")
+    if du > 0.0:
+        t_max_u = ((c + 1 - u0) if step_c > 0 else (u0 - c)) / du
+        t_delta_u = 1.0 / du
+    else:
+        t_max_u, t_delta_u = inf, inf
+    if dv > 0.0:
+        t_max_v = ((r + 1 - v0) if step_r > 0 else (v0 - r)) / dv
+        t_delta_v = 1.0 / dv
+    else:
+        t_max_v, t_delta_v = inf, inf
+
+    for _ in range(2 * (height + width) + 4):
+        if not (0 <= r < height and 0 <= c < width):
+            return False, True
+        if occ[r, c]:
+            return True, False
+        if c == c_end and r == r_end:
+            return False, False
+        if t_max_u < t_max_v:
+            c += step_c
+            t_max_u += t_delta_u
+        else:
+            r += step_r
+            t_max_v += t_delta_v
+    return False, False
 
 
 def _sdf_tensor(sdf, geom: MapGeometry) -> torch.Tensor:
@@ -113,15 +213,23 @@ def validate_trajectory(
     geom: MapGeometry,
     *,
     safe_clearance: float = 0.0,
-    segment_samples: int = 8,
+    robot_radius: float = 0.0,
+    occupancy=None,
+    collision_spacing: float | None = None,
+    segment_samples: int | None = None,
     tolerance: float = DEFAULT_TOLERANCE,
 ) -> SafetyReport:
-    """Check points, shared corridors, segments, endpoints and map collision.
+    """Check points, shared corridors, segments, endpoints, map clearance and occupancy.
 
     A point inside ``P_i`` is not on its own a safety proof: the guarantee comes from
     ``x_i ∈ P_i ⊆ C_i`` and ``x_{i+1} ∈ P_{i+1} ⊆ C_i`` together with convexity of
     ``C_i``.  This function therefore checks the segment against the *shared* corridor,
     not only the endpoints against their own polygons.
+
+    ``safe_clearance`` and ``robot_radius`` are added into one required distance, because
+    an SDF computed on the raw obstacles does not know how large the robot is.  Pass the
+    robot radius explicitly or pre-inflate the map; the default of zero only says that
+    the body is treated as a point.
     """
     points = np.asarray(trajectory, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2:
@@ -130,6 +238,12 @@ def validate_trajectory(
     if len(corridors) != n - 1:
         raise ValueError(f"need {n - 1} corridors for {n} points, got {len(corridors)}")
     endpoints = np.asarray(start_goal, dtype=np.float64).reshape(2, 2)
+    required = float(safe_clearance) + float(robot_radius)
+    spacing = (
+        float(collision_spacing)
+        if collision_spacing is not None
+        else DEFAULT_COLLISION_SPACING_FRACTION * float(geom.resolution)
+    )
 
     issues: list[str] = []
     g = gauge_values_numpy(
@@ -157,7 +271,10 @@ def validate_trajectory(
 
     segment_max = 0.0
     for index, corridor in enumerate(corridors):
-        dense = _segment_points(points[index], points[index + 1], segment_samples)
+        if segment_samples is None:
+            dense = _adaptive_points(points[index], points[index + 1], spacing)
+        else:
+            dense = _fixed_points(points[index], points[index + 1], segment_samples)
         if dense.size:
             segment_max = max(segment_max, float(np.max(corridor.max_violation(dense))))
     if segment_max > tolerance:
@@ -172,14 +289,34 @@ def validate_trajectory(
     if endpoint_error > ENDPOINT_TOLERANCE:
         issues.append("start/goal are not exactly the first/last point")
 
-    dense_segments = [_segment_points(points[i], points[i + 1], segment_samples) for i in range(n - 1)]
-    dense = np.concatenate([points[None]] + [seg[None] for seg in dense_segments if seg.size], axis=1)
+    dense_segments = [
+        _adaptive_points(points[i], points[i + 1], spacing) for i in range(n - 1)
+    ]
+    dense = np.concatenate(
+        [points[None]] + [seg[None] for seg in dense_segments if seg.size], axis=1
+    )
     values, _inside = sdf_with_outside_continuation(
         _sdf_tensor(sdf, geom), torch.as_tensor(dense, dtype=torch.float32), geom
     )
     min_sdf = float(values.min())
-    if min_sdf < safe_clearance - tolerance:
-        issues.append(f"trajectory enters the unsafe band (min SDF {min_sdf:.4f})")
+    if min_sdf < required - tolerance:
+        issues.append(
+            f"trajectory clears only {min_sdf:.4f} m of the obstacles, needs {required:.4f} m"
+        )
+
+    occupancy_hits = 0
+    leaves_map = False
+    if occupancy is not None:
+        for index in range(n - 1):
+            hit, outside = segment_occupancy_hit(
+                occupancy, points[index], points[index + 1], geom
+            )
+            occupancy_hits += int(hit)
+            leaves_map = leaves_map or bool(outside)
+        if occupancy_hits:
+            issues.append(f"{occupancy_hits} segment(s) cross an occupied cell")
+        if leaves_map:
+            issues.append("a segment leaves the map")
 
     return SafetyReport(
         point_max_violation=point_max,
@@ -188,6 +325,10 @@ def validate_trajectory(
         min_inradius=min_inradius,
         endpoint_error=endpoint_error,
         min_sdf=min_sdf,
+        required_clearance=required,
+        occupancy_hits=occupancy_hits,
+        leaves_map=leaves_map,
+        collision_spacing=spacing,
         issues=issues,
     )
 

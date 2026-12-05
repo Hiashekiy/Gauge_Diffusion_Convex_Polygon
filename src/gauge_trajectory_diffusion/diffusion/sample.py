@@ -50,9 +50,47 @@ def generic_polygon(
     return broadcast_polygon(spec, num_points, batch=batch)
 
 
-def polygons_from_corridors(corridors, batch: int = 1, min_inradius: float = 1e-3) -> PointwisePolygons:
-    """``P_1 = C_1``, ``P_i = C_{i-1} ∩ C_i``, ``P_N = C_{N-1}``."""
+def polygons_from_corridors(
+    corridors,
+    batch: int = 1,
+    min_inradius: float = 1e-3,
+) -> PointwisePolygons:
+    """``P_1 = C_1``, ``P_i = C_{i-1} ∩ C_i``, ``P_N = C_{N-1}``.
+
+    ``corridors`` is either one corridor list shared by the whole batch, or one list per
+    sample.  Per-sample corridors must match the batch size exactly.
+    """
+    if len(corridors) and not isinstance(corridors[0], HalfspaceSet):
+        return _per_sample_polygons(corridors, min_inradius)
     return build_pointwise_polygons(corridors, min_inradius=min_inradius).as_torch(batch=batch)
+
+
+def _per_sample_polygons(corridor_sets, min_inradius: float) -> PointwisePolygons:
+    """One polygon set per sample, padded to the widest face count in the batch."""
+    import numpy as np
+
+    arrays = [build_pointwise_polygons(list(sets), min_inradius=min_inradius) for sets in corridor_sets]
+    if not arrays:
+        raise SamplingError("per-sample corridors need at least one sample")
+    jmax = max(arr.normals.shape[1] for arr in arrays)
+    padded = []
+    for arr in arrays:
+        pad = jmax - arr.normals.shape[1]
+        if pad == 0:
+            padded.append(
+                (arr.centers, arr.normals, arr.distances, arr.mask)
+            )
+            continue
+        normals = np.concatenate([arr.normals, np.zeros((arr.normals.shape[0], pad, 2))], axis=1)
+        distances = np.concatenate([arr.distances, np.ones((arr.distances.shape[0], pad))], axis=1)
+        mask = np.concatenate([arr.mask, np.zeros((arr.mask.shape[0], pad), dtype=bool)], axis=1)
+        padded.append((arr.centers, normals, distances, mask))
+    return PointwisePolygons(
+        centers=torch.as_tensor(np.stack([p[0] for p in padded], axis=0), dtype=torch.float32),
+        normals=torch.as_tensor(np.stack([p[1] for p in padded], axis=0), dtype=torch.float32),
+        distances=torch.as_tensor(np.stack([p[2] for p in padded], axis=0), dtype=torch.float32),
+        mask=torch.as_tensor(np.stack([p[3] for p in padded], axis=0), dtype=torch.bool),
+    )
 
 
 @dataclass
@@ -86,6 +124,9 @@ def sample(
             f"polygons have {polygons.points} points but the batch has {batch.num_points}"
         )
     polys = polygons.expand(batch.batch)
+    device, dtype = batch.trajectory_gt.device, batch.trajectory_gt.dtype
+    if polys.centers.device != device or polys.centers.dtype != dtype:
+        polys = polys.to(device=device, dtype=dtype)
     mask = batch.sample_mask
 
     def denoise_fn(x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:

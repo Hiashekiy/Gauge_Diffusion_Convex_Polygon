@@ -9,7 +9,7 @@ import torch
 from gauge_trajectory_diffusion.data.synthetic import make_synthetic_map
 from gauge_trajectory_diffusion.data.trajectory_interface import build_trajectory_sample
 from gauge_trajectory_diffusion.evaluation.geometry_validation import (
-    _segment_points,
+    _fixed_points,
     validate_trajectory,
 )
 from gauge_trajectory_diffusion.geometry.corridor_constraints import (
@@ -116,7 +116,7 @@ def test_convex_corridor_keeps_any_interior_segment_inside():
     corridor = HalfspaceSet.rectangle(0.0, 0.0, 1.0, 1.0)
     a = np.array([0.05, 0.05])
     b = np.array([0.95, 0.95])
-    dense = _segment_points(a, b, 16)
+    dense = _fixed_points(a, b, 16)
     assert float(np.max(corridor.max_violation(dense))) <= 1e-12
 
 
@@ -124,7 +124,7 @@ def test_segment_leaving_the_corridor_is_detected():
     corridor = HalfspaceSet.rectangle(0.0, 0.0, 1.0, 1.0)
     a = np.array([0.05, 0.5])
     b = np.array([2.0, 0.5])
-    dense = _segment_points(a, b, 8)
+    dense = _fixed_points(a, b, 8)
     assert float(np.max(corridor.max_violation(dense))) > 0.5
 
 

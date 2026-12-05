@@ -23,12 +23,12 @@ def sinusoidal_1d(positions: torch.Tensor, dim: int) -> torch.Tensor:
 
 
 def sinusoidal_2d(u: torch.Tensor, v: torch.Tensor, dim: int) -> torch.Tensor:
-    """Encode a normalised 2-D position, half the channels per axis.
+    """Encode a 2-D position, half the channels per axis.
 
-    ``u`` and ``v`` live in ``[0, 1]`` across the map, so the same encoder can be used
-    for every feature scale: a map token at 1/8 and a map token at 1/32 that cover the
-    same physical area get similar encodings, which is what "aligned with the original
-    map coordinates" means in practice.
+    The arguments are positions in a fixed reference frame, not normalised pixel space.
+    Map tokens pass physical metres divided by a constant reference length, so the same
+    physical point gets the same code regardless of map resolution, origin or field of
+    view; two points a fixed distance apart stay distinguishable on every dataset.
     """
     if dim % 4:
         raise ValueError(f"2-D encoding dimension must be a multiple of 4, got {dim}")
