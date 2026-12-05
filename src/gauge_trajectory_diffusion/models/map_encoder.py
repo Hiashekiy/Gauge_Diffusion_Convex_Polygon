@@ -33,6 +33,14 @@ def feature_physical_coordinates(
 
     A feature cell covers ``stride = geom.height / height`` map pixels; its centre sits
     half a stride inside the block, which is the pixel centre the sampler also uses.
+
+    The downsampling path must agree with this convention: a ``3x3 / stride 2 / pad 1``
+    convolution puts its receptive-field centre at pixel ``s*j`` (not ``s*j + (s-1)/2``),
+    which would shift the 1/8 features by 3.5 pixels and the 1/32 features by 15.5 pixels
+    relative to the coordinates computed here.  ``ConvNormAct`` therefore uses
+    ``kernel == stride`` with no padding whenever it downsamples, so that cell ``j`` of a
+    1/s map really is the box ``[s*j, s*j + s - 1]`` averaged.
+
     Row 0 is the top of the map, so ``y`` decreases as the row index grows.
     """
     stride_x = geom.width / float(width)
@@ -46,9 +54,34 @@ def feature_physical_coordinates(
 
 
 class ConvNormAct(nn.Module):
-    def __init__(self, in_ch: int, out_ch: int, stride: int = 1, groups: int = 8) -> None:
+    """Conv + norm + activation, with the stride-2 case aligned to the area convention.
+
+    ``kernel == stride`` and ``padding == 0`` when downsampling: output ``j`` then covers
+    input ``[s*j, s*j + s - 1]`` and its centre sits at ``s*j + (s-1)/2``, exactly the
+    coordinate :func:`feature_physical_coordinates` assigns to cell ``j``.  A 3x3 stride-2
+    convolution would centre at ``s*j`` instead and silently offset every map token.
+    """
+
+    def __init__(
+        self,
+        in_ch: int,
+        out_ch: int,
+        stride: int = 1,
+        groups: int = 8,
+        kernel_size: int | None = None,
+        padding: int | None = None,
+    ) -> None:
         super().__init__()
-        self.conv = nn.Conv2d(in_ch, out_ch, 3, stride=stride, padding=1)
+        if kernel_size is None:
+            kernel_size = 3 if stride == 1 else stride
+        if padding is None:
+            padding = 1 if stride == 1 else 0
+        if stride > 1 and kernel_size != stride:
+            raise ValueError(
+                f"downsampling must use kernel == stride for centre alignment, got "
+                f"kernel {kernel_size} with stride {stride}"
+            )
+        self.conv = nn.Conv2d(in_ch, out_ch, kernel_size, stride=stride, padding=padding)
         self.norm = nn.GroupNorm(min(groups, out_ch), out_ch)
         self.act = nn.SiLU()
 

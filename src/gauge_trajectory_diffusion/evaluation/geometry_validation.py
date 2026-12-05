@@ -32,6 +32,8 @@ DEFAULT_TOLERANCE = 1e-6
 ENDPOINT_TOLERANCE = 1e-4
 #: collision sampling step, as a fraction of the map resolution
 DEFAULT_COLLISION_SPACING_FRACTION = 0.5
+#: two axis crossings closer than this are one corner event, not two crossings
+_TIE_EPS = 1e-12
 
 
 @dataclass
@@ -135,6 +137,15 @@ def segment_occupancy_hit(
 
     Amanatides-Woo stepping, so the result does not depend on a sampling step: an
     obstacle one cell wide is detected even when both endpoints sit in free space.
+
+    Corner rule: when the segment passes exactly through a cell corner, the two axis
+    crossings are simultaneous and the path touches four cells.  Stepping only one axis
+    would make the outcome depend on floating-point tie-breaking and differ between a
+    segment and its mirror image.  The rule here is conservative and direction-free: a
+    corner contact counts as a collision if *any* of the eight cells around that corner is
+    occupied, then both axes are stepped.  Checking only the cells ahead would still be
+    asymmetric, because reversing a path (which is what mirroring does) turns "ahead" into
+    "behind".
     """
     occ = np.asarray(occupancy)
     if occ.ndim == 4:
@@ -152,7 +163,6 @@ def segment_occupancy_hit(
     u1, v1 = col1 + 0.5, row1 + 0.5
 
     c, r = int(math.floor(u0)), int(math.floor(v0))
-    c_end, r_end = int(math.floor(u1)), int(math.floor(v1))
     step_c = 1 if u1 > u0 else -1
     step_r = 1 if v1 > v0 else -1
     du, dv = abs(u1 - u0), abs(v1 - v0)
@@ -174,13 +184,29 @@ def segment_occupancy_hit(
             return False, True
         if occ[r, c]:
             return True, False
-        if c == c_end and r == r_end:
+        if min(t_max_u, t_max_v) > 1.0:
+            # No cell boundary is crossed again before the segment ends.  Terminating on
+            # the parameter rather than on "reached the end cell" matters when an endpoint
+            # lies exactly on a cell boundary: floor() would name the cell on the far side,
+            # which the monotone traversal never reaches, and the loop would run off the map.
             return False, False
-        if t_max_u < t_max_v:
+        if t_max_u < t_max_v - _TIE_EPS:
             c += step_c
             t_max_u += t_delta_u
-        else:
+        elif t_max_v < t_max_u - _TIE_EPS:
             r += step_r
+            t_max_v += t_delta_v
+        else:
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    if dr == 0 and dc == 0:
+                        continue
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < height and 0 <= nc < width and occ[nr, nc]:
+                        return True, False
+            c += step_c
+            r += step_r
+            t_max_u += t_delta_u
             t_max_v += t_delta_v
     return False, False
 
@@ -218,6 +244,7 @@ def validate_trajectory(
     collision_spacing: float | None = None,
     segment_samples: int | None = None,
     tolerance: float = DEFAULT_TOLERANCE,
+    require_occupancy: bool = False,
 ) -> SafetyReport:
     """Check points, shared corridors, segments, endpoints, map clearance and occupancy.
 
@@ -230,7 +257,14 @@ def validate_trajectory(
     an SDF computed on the raw obstacles does not know how large the robot is.  Pass the
     robot radius explicitly or pre-inflate the map; the default of zero only says that
     the body is treated as a point.
+
+    ``require_occupancy`` turns "the raster check was requested but not supplied" into an
+    error instead of a silent downgrade to SDF sampling.
     """
+    if require_occupancy and occupancy is None:
+        raise ValueError(
+            "occupancy traversal was requested but no occupancy raster was supplied"
+        )
     points = np.asarray(trajectory, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2:
         raise ValueError(f"trajectory must be (N, 2), got {points.shape}")

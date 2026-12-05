@@ -54,7 +54,11 @@ tests/trajectory/{conftest,test_pointwise_gauge,test_network_shapes,
 - Token：`f_i=[u_{t,i}, h_{M,i}, m_i(valid/first/last)]`，`h_i=MLP(f_i)+PE(i)`；
   `H_C=[H_M, e_s, e_g]` 作为 cross-attention 的 K/V。
 - DiT：hidden 256、8 层、8 头（head_dim 32）、FFN 4×、GELU、LayerNorm、AdaLN-Zero；
-  `c_t = MLP(PE(t)) + MLP(r_t)`；输出头 `Linear(256→2)`，零初始化。总参数 **19,714,114**。
+  `c_t = MLP(PE(t)) + MLP(r_t)`；输出头 `Linear(256→2)`，零初始化。总参数 **18,956,034**
+  （第二轮审查把步长卷积从 `3×3/stride 2/pad 1` 改成 `kernel=stride`、`padding=0` 后减少
+  758,080，原因见 5.2）。
+- 下采样卷积一律 `kernel == stride`、`padding = 0`，使 `1/s` 特征单元恰好覆盖
+  `[s·j, s·j + s - 1]`，与 `feature_physical_coordinates` 的单元中心约定一致。
 
 ## 4. 前向冒烟（N=128 / N=256）
 
@@ -64,7 +68,7 @@ tests/trajectory/{conftest,test_pointwise_gauge,test_network_shapes,
 | --- | --- | --- |
 | `u_t` / `x_t` / `ε̂` | (2,128,2) | (2,256,2) |
 | Map tokens | (2,1344,256) | (2,1344,256) |
-| 单次去噪前向 | 119.7 ms | 147.7 ms |
+| 单次去噪前向 | 116.5 ms | 115.3 ms |
 | 合成数据标定的 λ_max | 2810.3 | 2760.8 |
 | 4 步 DDIM 输出 | (2,128,2)，有限 | (2,256,2)，有限 |
 
@@ -73,8 +77,8 @@ tests/trajectory/{conftest,test_pointwise_gauge,test_network_shapes,
 
 ## 5. 测试结果
 
-`PYTHONPATH=src python -m pytest tests -q` → **304 passed in 17.2 s**
-（既有 243 个 + 新增 46 个 + 审查回归 15 个，无回归、无跳过）。
+`PYTHONPATH=src python -m pytest tests -q` → **321 passed in 25.4 s**
+（既有 243 个 + 新增 46 个 + 第一轮审查回归 15 个 + 第二轮审查回归 17 个，无回归、无跳过）。
 
 新增 46 个用例覆盖规格 16.1–16.7：
 
@@ -104,6 +108,22 @@ tests/trajectory/{conftest,test_pointwise_gauge,test_network_shapes,
 同时补了逐样本走廊接口（`polygons_from_corridors` 接受"每样本一套走廊"，按 Jmax 补齐），
 修复了第 3 项带来的 λ_max 变化，并新增 `validation:` 配置块（`robot_radius`、`safe_clearance`、
 `collision_spacing_fraction`、`use_occupancy_traversal`）与 `map.pos_reference`。
+
+### 5.2 第二轮审查发现并已修复的问题
+
+| # | 问题 | 修法 | 位置 |
+| --- | --- | --- | --- |
+| 1 | Map Encoder 特征坐标与 CNN 感受野中心相差 `(s-1)/2`（1/8 偏 3.5 px、1/32 偏 15.5 px），位置编码与局部采样都建立在错误坐标上 | 下采样卷积改为 `kernel=stride`、`padding=0`（`ConvNormAct` 拒绝其它组合），使 `1/s` 单元恰为 `[s·j, s·j+s-1]` | `models/map_encoder.py` |
+| 2 | 余弦退火 `T_max` 以 epoch 计，却每 batch `scheduler.step()`；1200 epoch × 500 batch 会在约 2.4 个 epoch 内退到下限 | `train_step` 不再动调度器；新增 `on_epoch_end()` / `train_epoch()`，每 epoch 步进一次；`warmup_epochs` 实现为线性预热 | `diffusion/train.py` |
+| 3 | `gauge_input_scaler` 取 `q0_all[:max_samples]`，按地图排序的数据只会拟合前几张图 | 改用 `deterministic_subset` 固定种子全量抽样，索引同步到多边形；诊断记录 `split_size` / `sample_selection` / `selected_index` | `diffusion/scalers.py` |
+| 4 | `validation.use_occupancy_traversal` 从未接到安全检查上，漏传 occupancy 会静默降级为 SDF 采样 | 新增 `ValidationConfig` / `validate_with_config`：要求栅格却未提供时抛 `ValidationConfigError`；`validate_trajectory(require_occupancy=True)` 同样报错 | `evaluation/validation_config.py` |
+| 5 | 栅格遍历在恰好穿过格点处双轴步进存在方向不对称 | 角点接触按闭单元处理：检查该角周围 8 个单元，任一占用即碰撞，然后双轴同时步进；循环改为按参数 `t <= 1` 终止（端点在格线上时不再跑出地图） | `evaluation/geometry_validation.py` |
+
+第二轮 17 个回归用例（`tests/trajectory/test_review_round2.py`）：下采样卷积必须
+`kernel == stride`；单像素只落入一个单元（3×3 会漏成两个）；YAML `validation:` 块可加载；
+要求栅格却不给时报错；`validate_with_config` 报告 `occupancy_hits` 与 `collision_spacing`；
+余弦学习率按 epoch 步进且与闭式解一致；`train_step` 不触碰调度器；预热线性；scaler 抽样
+覆盖整个 split 且可复现；角点接触镜像对称（地图与路径一起镜像）；角接触占用判为碰撞。
 
 关键实现细节（容易被误判的两点）：
 

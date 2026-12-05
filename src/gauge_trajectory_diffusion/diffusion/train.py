@@ -4,6 +4,11 @@
 exist so the next round is a configuration change, not a rewrite, but nothing in the test
 suite calls ``train_step``: no ``optimizer.step()`` runs, no checkpoint is written and no
 loss curve is produced here.
+
+Scheduler units: ``CosineAnnealingLR`` is stepped **once per epoch** (:meth:`on_epoch_end`),
+because ``T_max`` is expressed in epochs.  Stepping it per batch would finish the whole
+cosine in ``epochs`` *updates* -- a 1200-epoch run with 500 batches per epoch would decay
+the learning rate to its floor after 2.4 epochs.
 """
 
 from __future__ import annotations
@@ -76,6 +81,7 @@ class TrajectoryTrainer:
         )
         self.generator = torch.Generator(device="cpu").manual_seed(self.config.seed)
         self.steps = 0
+        self.epoch = 0
 
     # --------------------------------------------------------------- losses
     def loss(self, batch) -> dict:
@@ -92,7 +98,8 @@ class TrajectoryTrainer:
         """One optimisation step.
 
         Deliberately not called this round.  It is written now so the next round only has
-        to add a data loader.
+        to add a data loader.  The scheduler is *not* stepped here -- see
+        :meth:`on_epoch_end`, which owns the epoch-unit cosine.
         """
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
@@ -100,7 +107,6 @@ class TrajectoryTrainer:
         out["loss"].backward()
         norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
         self.optimizer.step()
-        self.scheduler.step()
         self.steps += 1
         record = {
             k: (float(v) if torch.is_tensor(v) else v)
@@ -110,6 +116,33 @@ class TrajectoryTrainer:
         record["lr"] = float(self.optimizer.param_groups[0]["lr"])
         record["step"] = self.steps
         return record
+
+    def train_epoch(self, batches) -> dict:
+        """One epoch over ``batches``: per-batch updates, then one scheduler step."""
+        records = [self.train_step(batch) for batch in batches]
+        lr = self.on_epoch_end()
+        return {
+            "epoch": self.epoch,
+            "steps": len(records),
+            "lr": lr,
+            "records": records,
+        }
+
+    def on_epoch_end(self) -> float:
+        """Advance the epoch counter and the learning rate, once per epoch.
+
+        Warm-up, when configured, is a linear ramp over the first
+        ``warmup_epochs`` epochs; the cosine then takes over from the base rate.
+        """
+        self.epoch += 1
+        warmup = max(0, int(self.config.warmup_epochs))
+        if warmup > 0 and self.epoch <= warmup:
+            lr = self.config.lr * float(self.epoch) / float(warmup)
+            for group in self.optimizer.param_groups:
+                group["lr"] = lr
+            return lr
+        self.scheduler.step()
+        return float(self.optimizer.param_groups[0]["lr"])
 
     # ------------------------------------------------------------ bookkeeping
     def schedule_summary(self) -> dict:
@@ -123,9 +156,12 @@ class TrajectoryTrainer:
         }
 
     def cosine_lr_at(self, epoch: int) -> float:
-        """Closed form of the scheduler, for tests that must not step it."""
+        """Closed form of the epoch-unit schedule, for tests that must not step it."""
         eta_min = self.eta_min
         t_max = max(1, self.config.epochs)
+        warmup = max(0, int(self.config.warmup_epochs))
+        if warmup > 0 and epoch <= warmup:
+            return self.config.lr * float(epoch) / float(warmup)
         return eta_min + 0.5 * (self.config.lr - eta_min) * (
             1.0 + math.cos(math.pi * min(epoch, t_max) / t_max)
         )

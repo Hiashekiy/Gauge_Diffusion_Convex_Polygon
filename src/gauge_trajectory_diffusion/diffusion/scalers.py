@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from gauge_polygon_star.diffusion.gauge_schedule import stratified_timesteps
+from gauge_polygon_star.diffusion.gauge_schedule import deterministic_subset, stratified_timesteps
 from gauge_polygon_star.models.normalization import CoordScaler
 
 from ..geometry.pointwise_gauge import PointwisePolygons, forward
@@ -85,14 +85,18 @@ def fit_gauge_input_scaler(
     max_abs = 0.0
     gen = torch.Generator(device="cpu").manual_seed(int(seed))
     q0_all = latent_scaler.torch_norm(torch.as_tensor(z0, dtype=torch.float32))
-    take = min(int(max_samples), q0_all.shape[0])
-    q0_all = q0_all[:take]
-    polys = polygons.expand(int(z0.shape[0])) if polygons.batch == 1 else polygons
+    total_samples = int(q0_all.shape[0])
+    take = min(int(max_samples), total_samples)
+    # Seed-reproducible selection over the *whole* split, not ``q0_all[:take]``: a split
+    # ordered by map / scene would otherwise fit the statistics on its first few maps.
+    index = torch.from_numpy(deterministic_subset(total_samples, take, int(seed)))
+    q0_all = q0_all[index]
+    polys = polygons.expand(total_samples) if polygons.batch == 1 else polygons
     polys = PointwisePolygons(
-        centers=polys.centers[:take],
-        normals=polys.normals[:take],
-        distances=polys.distances[:take],
-        mask=polys.mask[:take],
+        centers=polys.centers[index],
+        normals=polys.normals[index],
+        distances=polys.distances[index],
+        mask=polys.mask[index],
     )
     with torch.no_grad():
         for t in ts:
@@ -118,6 +122,9 @@ def fit_gauge_input_scaler(
     std = np.sqrt(var)
     diagnostics = {
         "num_samples": int(q0_all.shape[0]),
+        "split_size": total_samples,
+        "sample_selection": "deterministic_subset(split, max_samples, seed)",
+        "selected_index": [int(i) for i in index[:16].tolist()],
         "num_timesteps": int(ts.size),
         "timesteps": [int(t) for t in ts],
         "sample_seed": int(seed),
