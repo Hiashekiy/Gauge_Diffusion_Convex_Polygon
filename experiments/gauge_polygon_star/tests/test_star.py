@@ -6,7 +6,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from experiments.gauge_polygon_star.geometry.polygon import CANVAS_SIZE, canonicalize_polygon
+from experiments.gauge_polygon_star.geometry.polygon import canonicalize_polygon
 from experiments.gauge_polygon_star.geometry.random_polygon import PROFILES, sample_polygon
 from experiments.gauge_polygon_star.geometry.star_generator import (
     RHO,

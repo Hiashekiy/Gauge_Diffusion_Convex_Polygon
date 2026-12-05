@@ -13,31 +13,6 @@ from ..models.condition_encoder import N_GLOBAL
 #: width of the globals written before the star centre became an input
 LEGACY_N_GLOBAL = 8
 
-KEYS_NUMPY = (
-    "polygon_vertices",
-    "halfspace_normals",
-    "halfspace_offsets",
-    "halfspace_d",
-    "gauge_center",
-    "inradius",
-    "edge_count",
-    "star_controls",
-    "star_vertices",
-    "latent_vertices",
-    "min_boundary_margin",
-    "max_latent_norm",
-    "outer_radius",
-    "star_area",
-    "polygon_area",
-    "aspect_ratio",
-    "irregularity",
-    "tau",
-    "edge_bias",
-    "seed",
-    "min_gauge_complement",
-)
-
-
 def build_conditions(arrays: dict[str, np.ndarray], canvas_size: float = CANVAS_SIZE) -> tuple:
     """Return (edge_feats, edge_mask, globals) as float32 / bool arrays."""
     normals = np.asarray(arrays["halfspace_normals"], dtype=np.float64)

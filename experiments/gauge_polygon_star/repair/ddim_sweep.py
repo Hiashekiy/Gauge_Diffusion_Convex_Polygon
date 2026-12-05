@@ -37,7 +37,6 @@ from ..evaluation.visualize import _save  # noqa: E402
 from ..utils import dump_json, EXPERIMENT_ROOT, OUTPUT_DIR  # noqa: E402
 
 REPAIR_DIR = OUTPUT_DIR.with_name("repair_no_retrain")
-MODES = ("prev_index", "next_timestep")  # legacy, repaired
 MODE_LABEL = {"prev_index": "legacy(prev_index)", "next_timestep": "repaired(next_timestep)"}
 PER_SAMPLE_KEYS = ("rmse_px", "chamfer_px", "hausdorff_px", "tip_error_px", "ratio_error",
                    "area_rel_error", "max_violation_px", "min_boundary_margin_px", "is_simple")

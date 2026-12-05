@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 
 from experiments.gauge_polygon_star.data import generate_dataset as gd
-from experiments.gauge_polygon_star.geometry.halfspace import Halfspaces
 from experiments.gauge_polygon_star.geometry.polygon import (
     PolygonValidationError,
     canonicalize_polygon,

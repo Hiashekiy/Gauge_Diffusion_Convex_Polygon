@@ -17,9 +17,7 @@ from .polygon import (
 )
 
 TRAIN_EDGE_RANGE = (4, 12)
-TEST_EDGE_RANGE = (3, 16)
-#: edge counts that the training distribution does not contain (OOD by construction)
-UNSEEN_EDGE_COUNTS = (3, 13, 14, 15, 16)
+TEST_EDGE_RANGE = (3, 16)  # 3 and 13..16 never occur in the training distribution
 
 
 @dataclass

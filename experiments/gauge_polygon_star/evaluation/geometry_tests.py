@@ -39,9 +39,6 @@ from ..geometry.validation import (
 )
 from ..utils import dump_json, git_sha, make_run_dir, OUTPUT_DIR, python_environment
 
-DEFAULT_CANVAS = CANVAS_SIZE
-
-
 # --------------------------------------------------------------------------
 # 5.1 polygon validation
 # --------------------------------------------------------------------------

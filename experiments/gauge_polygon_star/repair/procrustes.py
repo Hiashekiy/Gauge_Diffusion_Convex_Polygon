@@ -33,7 +33,7 @@ from ..data.dataset import load_split  # noqa: E402
 from ..diffusion.methods import DecodeContext, decode  # noqa: E402
 from ..diffusion.sample import load_bundle  # noqa: E402
 from ..utils import dump_json, EXPERIMENT_ROOT, OUTPUT_DIR  # noqa: E402
-from .alignment import ALIGNMENT_KEYS, align_and_score  # noqa: E402
+from .alignment import align_and_score  # noqa: E402
 from .ddim_sweep import methods_for, sample_with_mode  # noqa: E402
 
 REPAIR_DIR = OUTPUT_DIR.with_name("repair_no_retrain")
