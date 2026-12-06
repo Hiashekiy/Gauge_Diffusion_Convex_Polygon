@@ -48,6 +48,7 @@ from gauge_trajectory_diffusion.diffusion.process import (  # noqa: E402
 )
 from gauge_trajectory_diffusion.diffusion.sample import (  # noqa: E402
     RewrapError,
+    SamplingError,
     sample as ddim_sample_trajectory,
 )
 from gauge_trajectory_diffusion.diffusion.scalers import (  # noqa: E402
@@ -341,16 +342,20 @@ def decode_metrics(model, process, batch, steps: int, generator) -> dict:
     }
 
 
+def _bucket_key(height, width, resolution) -> tuple:
+    # Metadata stores the resolution as float32, so 0.4 arrives as 0.4000000059604645.
+    # Rounding to micrometres keeps the loader key equal to the sampler key.
+    return (int(height), int(width), round(float(resolution), 6))
+
+
 def _first_batch_per_bucket(loader, keys) -> list:
     """Collect one batch per map size from an epoch of a bucketed val loader."""
 
     seen = {}
-    want = set(keys)
+    want = {_bucket_key(*key) for key in keys}
     for batch in loader:
-        key = (
-            int(batch.map_occ.shape[-2]),
-            int(batch.map_occ.shape[-1]),
-            round(float(batch.map_meta.resolution), 9),
+        key = _bucket_key(
+            batch.map_occ.shape[-2], batch.map_occ.shape[-1], batch.map_meta.resolution
         )
         if key in seen or key not in want:
             continue
@@ -370,6 +375,9 @@ def evaluate_buckets(trainer, batches) -> dict:
         w = float(batch.trajectory_gt.shape[0])
         weight += w
         for key, value in row.items():
+            # target_mode is a label, not a metric: averaging it would crash.
+            if not isinstance(value, (int, float)):
+                continue
             totals[key] = totals.get(key, 0.0) + float(value) * w
     if weight <= 0.0:
         return {}
@@ -382,8 +390,18 @@ def decode_buckets(model, process, batches, steps: int, generator) -> dict:
     merged = {}
     sse = 0.0
     weight = 0.0
+    rejected = 0
     for batch in batches:
-        row = decode_metrics(model, process, batch, steps, generator)
+        try:
+            row = decode_metrics(model, process, batch, steps, generator)
+        except (RewrapError, SamplingError) as exc:
+            # The sampler refuses to project or clip, so an early untrained model can
+            # legitimately miss the next lambda frame.  Record it instead of hiding it.
+            rejected += 1
+            merged.setdefault("rejections", []).append(
+                f"{int(batch.map_occ.shape[-2])}x{int(batch.map_occ.shape[-1])}: {exc}"
+            )
+            continue
         w = float(batch.sample_mask.sum())
         weight += w
         sse += w * float(row["rmse_m"]) ** 2
@@ -409,15 +427,16 @@ def decode_buckets(model, process, batches, steps: int, generator) -> dict:
              "resolution_m": float(batch.map_meta.resolution),
              "rmse_m": float(row["rmse_m"])}
         ]
+    merged["rejected_batches"] = rejected
     if weight <= 0.0:
-        return {}
+        return merged
     for key in ("gauge_violation_rate", "start_error_m", "goal_error_m",
                 "second_difference_mean_m", "collision_rate"):
         merged[key] = merged[key] / weight
     # Pooled RMSE, not the mean of per-batch RMSEs: the per-batch value is a root mean
     # square over its own points, so the squared error is what pools exactly.
     merged["rmse_m"] = float(np.sqrt(sse / weight))
-    merged["num_maps"] = len(batches)
+    merged["num_maps"] = len(batches) - rejected
     return merged
 
 
@@ -720,6 +739,10 @@ def main(argv=None) -> int:
     # One fixed batch per map size: a single "first batch" evaluates whichever bucket
     # the sampler happened to yield first and silently ignores the other map sizes.
     fixed_val = [b.to(device) for b in _first_batch_per_bucket(val_loader, val_sampler.buckets)]
+    if not fixed_val:
+        raise SystemExit(
+            "no validation batch matched the sampler buckets; refusing to train blind"
+        )
     per_map_samples = max(1, int(args.n_samples) // max(1, len(val_sampler.buckets)))
     sample_batches = [
         collate_maze_samples([
@@ -760,7 +783,8 @@ def main(argv=None) -> int:
         report = run_preflight(
             model, process, trainer, list(unique.values()), cfg=resolved_cfg,
             latent_scaler=latent_scaler, gauge_scaler=gauge_scaler, schedule=schedule,
-            seed=int(args.seed), out_dir=out, audit_dirs=list(train_dirs) + list(val_dirs),
+            seed=int(args.seed), out_dir=out,
+        audit_dirs=list(train_dirs) + list(val_dirs) + list(by_split["test"]),
             steps=3, generator=torch.Generator(device="cpu").manual_seed(args.seed),
         )
         (out / "preflight.json").write_text(

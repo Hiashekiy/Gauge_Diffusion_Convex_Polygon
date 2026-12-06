@@ -92,7 +92,8 @@ class TrajectoryTrainer:
     def evaluate(self, batch) -> dict:
         """Loss values only, for validation logging."""
         out = self.loss(batch)
-        return {k: (float(v) if torch.is_tensor(v) else v) for k, v in out.items()}
+        return {k: (float(v.detach()) if torch.is_tensor(v) else v)
+                for k, v in out.items()}
 
     def train_step(self, batch) -> dict:
         """One optimisation step.
@@ -109,7 +110,7 @@ class TrajectoryTrainer:
         self.optimizer.step()
         self.steps += 1
         record = {
-            k: (float(v) if torch.is_tensor(v) else v)
+            k: (float(v.detach()) if torch.is_tensor(v) else v)
             for k, v in out.items()
         }
         record["grad_norm"] = float(norm)
