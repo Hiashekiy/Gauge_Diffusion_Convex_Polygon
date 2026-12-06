@@ -1,13 +1,15 @@
 """Map-collision loss, evaluated at the *current* timestep's Gauge pre-image.
 
 The trajectory is densified (points plus interpolated points along each segment), the SDF
-is queried there, and every sample closer than ``safe_clearance`` is penalised.  Points
-that leave the map are not clamped: :func:`sdf_with_outside_continuation` returns
-``-distance`` there, so an escaped point keeps a gradient that pulls it back.
+is queried there, and every sample closer than the required net distance is penalised.
+That distance is ``robot_radius + safe_clearance``, the same definition the clearance
+audit and the final acceptance check use.  Points that leave the map are not clamped:
+:sdf_with_outside_continuation returns a negative distance there, so an escaped point
+keeps a gradient that pulls it back.
 
-The pre-image used here is ``F_{P_i, lambda_t}(ẑ0)`` — the same map the network saw on
-the way in.  The GT term uses ``lambda = 1`` instead; using one for the other would
-supervise the wrong geometry.
+The pre-image used here is the current step's ``F_{P_i, lambda_t}(z0_hat)``, and every
+real-space term (GT, map, smoothness) shares it.  Decoding one term with ``lambda = 1``
+while another uses ``lambda_t`` would supervise two different geometries.
 """
 
 from __future__ import annotations

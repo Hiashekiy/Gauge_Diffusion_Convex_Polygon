@@ -54,19 +54,26 @@ gauge:
   gauge_input_scaler: true
 
 loss:
+  # the clean target and every real-space loss live in the current step's frame
+  target_mode: time_varying
   epsilon_weight: 1.0
   gt_weight: 0.1
   map_weight: 0.1
+  # smoothness is a GT second-difference match, not a penalty on curvature itself
+  smoothness_weight: 10.0
+  smoothness_beta: 1.0
   snr_weighting: true
   snr_reference: 1.0
-  # soft hinge during training, not a certification: the final check uses the block below
+  # one net-distance definition: d_required = robot_radius + safe_clearance = 0.35 m.
+  # The map loss, the GT clearance audit and the final acceptance check all use it.
+  robot_radius: 0.25
   safe_clearance: 0.1
   map_samples_per_segment: 4
 
 validation:
   # radius of the robot body; collision checks require sdf >= robot_radius + safe_clearance.
   # Either set this to the real radius or pre-inflate the SDF, never both silently.
-  robot_radius: 0.0
+  robot_radius: 0.25
   safe_clearance: 0.1
   # collision sampling step as a fraction of the map resolution, and the exact raster
   # traversal that catches obstacles thinner than that step

@@ -72,7 +72,8 @@ def test_training_losses_run_on_cuda(process, batch, tiny_model):
     losses["loss"].backward()
 
 
-def test_sample_moves_polygons_to_the_state_dtype(process, batch):
+def test_sample_moves_polygons_to_the_state_dtype(static_process, batch):
+    process = static_process
     polys = batch.polys()
     wide = PointwisePolygons(
         centers=polys.centers.double(),

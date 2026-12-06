@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from dataclasses import replace
@@ -45,13 +46,19 @@ from gauge_trajectory_diffusion.diffusion.process import (  # noqa: E402
     LossConfig,
     TrajectoryDiffusionProcess,
 )
-from gauge_trajectory_diffusion.diffusion.sample import sample as ddim_sample_trajectory  # noqa: E402
+from gauge_trajectory_diffusion.diffusion.sample import (  # noqa: E402
+    RewrapError,
+    sample as ddim_sample_trajectory,
+)
 from gauge_trajectory_diffusion.diffusion.scalers import (  # noqa: E402
     fit_gauge_input_scaler,
     fit_latent_scaler,
 )
 from gauge_trajectory_diffusion.diffusion.train import TrainingConfig, TrajectoryTrainer  # noqa: E402
-from gauge_trajectory_diffusion.geometry.pointwise_gauge import gauge_values  # noqa: E402
+from gauge_trajectory_diffusion.geometry.pointwise_gauge import (  # noqa: E402
+    gauge_values,
+    inverse,
+)
 from gauge_trajectory_diffusion.models.model import MapConditionedTrajectoryModel  # noqa: E402
 
 DEFAULT_CONFIG = ROOT / "configs" / "trajectory" / "map_conditioned_pointwise_gauge.yaml"
@@ -76,12 +83,15 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, default=20261206)
     parser.add_argument("--allow-small-val", action="store_true",
                         help="accept a tiny validation split (smoke runs only)")
-    parser.add_argument("--smooth-weight", type=float, default=10.0,
-                        help="weight of the trajectory second-difference penalty")
-    parser.add_argument("--target-mode", default="static", choices=("static", "time_varying"))
+    parser.add_argument("--smooth-weight", type=float, default=None,
+                        help="weight of the GT second-difference term; default reads the config")
+    parser.add_argument("--target-mode", default=None, choices=("static", "time_varying"),
+                        help="default reads the config; formal training uses time_varying")
     parser.add_argument("--gamma", type=float, default=None, help="schedule exponent; higher keeps lambda near 1 longer")
     parser.add_argument("--sizes", default="", help="keep only these map resolutions, e.g. 128 or 128,256")
     parser.add_argument("--resume", default=None)
+    parser.add_argument("--preflight-only", action="store_true",
+                        help="run the acceptance checks and exit without stepping the optimiser")
     return parser.parse_args(argv)
 
 
@@ -90,8 +100,9 @@ def load_config(path: Path) -> dict:
 
 
 def _checkpoint(model, cfg, latent_scaler, gauge_scaler, schedule, seed, epoch, step, val_loss,
-                target_mode: str = "static"):
-    """Self-contained checkpoint: enough to rebuild the model and both scalers."""
+                target_mode: str = "static", loss_config: dict | None = None,
+                config_used: dict | None = None):
+    """Self-contained checkpoint: model, both scalers, the resolved loss and config."""
 
     return {
         "model": model.state_dict(),
@@ -109,6 +120,8 @@ def _checkpoint(model, cfg, latent_scaler, gauge_scaler, schedule, seed, epoch, 
                          "gamma": float(schedule.gamma)},
         },
         "target_mode": str(target_mode),
+        "loss_config": dict(loss_config or {}),
+        "config": config_used,
         "seed": int(seed),
         "epoch": int(epoch),
         "step": int(step),
@@ -226,6 +239,12 @@ def prepare_scalers(dirs, diffusion, device, max_fit: int = 768, seed: int = 202
     }
 
 
+def cli_or_config(args, name: str, config_value):
+    """The CLI wins only when it was given; ``0.0`` is a legal weight, not an absent one."""
+    value = getattr(args, name, None)
+    return config_value if value is None else value
+
+
 def build_process(cfg, args, diffusion, latent_scaler, gauge_scaler, schedule) -> TrajectoryDiffusionProcess:
     loss_cfg = cfg.get("loss", {})
     return TrajectoryDiffusionProcess(
@@ -239,13 +258,18 @@ def build_process(cfg, args, diffusion, latent_scaler, gauge_scaler, schedule) -
             map_weight=float(loss_cfg.get("map_weight", 0.1)),
             snr_weighting=bool(loss_cfg.get("snr_weighting", True)),
             snr_reference=float(loss_cfg.get("snr_reference", 1.0)),
+            robot_radius=float(loss_cfg.get("robot_radius", 0.25)),
             safe_clearance=float(loss_cfg.get("safe_clearance", 0.1)),
             map_samples_per_segment=int(loss_cfg.get("map_samples_per_segment", 4)),
+            huber_delta=float(loss_cfg.get("huber_delta", 1.0)),
             smoothness_weight=float(
-                getattr(args, "smooth_weight", None) or loss_cfg.get("smoothness_weight", 0.0)
+                cli_or_config(args, "smooth_weight", float(loss_cfg.get("smoothness_weight", 0.0)))
             ),
+            smoothness_beta=float(loss_cfg.get("smoothness_beta", 1.0)),
             target_mode=str(
-                getattr(args, "target_mode", None) or loss_cfg.get("target_mode", "static")
+                cli_or_config(
+                    args, "target_mode", str(loss_cfg.get("target_mode", "time_varying"))
+                )
             ),
         ),
     )
@@ -258,18 +282,12 @@ def decode_metrics(model, process, batch, steps: int, generator) -> dict:
     from maze_pilot.coords import physical_to_image_xy
     from maze_pilot.validate import segment_collisions
 
-    if process.losses.target_mode == "time_varying":
-        from gauge_trajectory_diffusion.diffusion.sample import sample_time_varying
-
-        result = sample_time_varying(
-            model, process, batch, batch.polys(), steps=steps,
-            generator=generator, restore_endpoints=False,
-        )
-    else:
-        result = ddim_sample_trajectory(
-            model, process, batch, batch.polys(), steps=steps, eta=0.0,
-            generator=generator, restore_endpoints=False,
-        )
+    # The dispatcher reads the chain from the process, so this call cannot pick the
+    # static sampler for a time-varying checkpoint.
+    result = ddim_sample_trajectory(
+        model, process, batch, batch.polys(), steps=steps,
+        generator=generator, restore_endpoints=False,
+    )
     traj = result.trajectory
     gt = batch.trajectory_gt
     mask = batch.sample_mask
@@ -293,6 +311,20 @@ def decode_metrics(model, process, batch, steps: int, generator) -> dict:
         _bad, n_bad = segment_collisions(blocked[b], traj_np[b], resolution)
         bad_segments += int(n_bad)
         seg_total += traj_np.shape[1] - 1
+    # Same net-distance definition as the map loss and the GT audit: robot_radius +
+    # safe_clearance.  A point-collision check alone cannot claim physical safety.
+    hard = traj.clone()
+    hard[:, 0] = gt[:, 0]
+    hard[:, -1] = gt[:, -1]
+    residual = ((hard[:, 2:] - 2.0 * hard[:, 1:-1] + hard[:, :-2])
+                - (gt[:, 2:] - 2.0 * gt[:, 1:-1] + gt[:, :-2])).norm(dim=-1)
+    interior = mask[:, 2:] & mask[:, 1:-1] & mask[:, :-2]
+    if bool(interior.any()):
+        values = residual[interior]
+        second_mean = float(values.mean())
+        second_p95 = float(torch.quantile(values, 0.95))
+    else:
+        second_mean = second_p95 = float("nan")
     return {
         "rmse_m": float(rmse),
         "gauge_violation_rate": float(violation.float().sum() / mask.sum()),
@@ -301,6 +333,11 @@ def decode_metrics(model, process, batch, steps: int, generator) -> dict:
         "goal_error_m": float(goal_err.mean()),
         "colliding_segments": int(bad_segments),
         "segment_total": int(seg_total),
+        "collision_rate": float(bad_segments / max(1, seg_total)),
+        "min_clearance_m": _clearance_of(traj, batch, process.losses.map_samples_per_segment),
+        "required_clearance_m": float(process.losses.required_clearance),
+        "second_difference_mean_m": second_mean,
+        "second_difference_p95_m": second_p95,
     }
 
 
@@ -350,11 +387,18 @@ def decode_buckets(model, process, batches, steps: int, generator) -> dict:
         w = float(batch.sample_mask.sum())
         weight += w
         sse += w * float(row["rmse_m"]) ** 2
-        for key in ("gauge_violation_rate", "start_error_m", "goal_error_m"):
+        for key in ("gauge_violation_rate", "start_error_m", "goal_error_m",
+                    "second_difference_mean_m"):
             merged[key] = merged.get(key, 0.0) + float(row[key]) * w
-        merged["max_gauge"] = max(
-            merged.get("max_gauge", 0.0), float(row["max_gauge"])
-        )
+        for key in ("max_gauge", "second_difference_p95_m"):
+            merged[key] = max(merged.get(key, 0.0), float(row[key]))
+        clearance = float(row["min_clearance_m"])
+        if math.isnan(clearance):
+            clearance = float("inf")
+        merged["min_clearance_m"] = min(merged.get("min_clearance_m", clearance), clearance)
+        merged["required_clearance_m"] = float(row["required_clearance_m"])
+        merged["collision_rate"] = merged.get("collision_rate", 0.0) + float(
+            row["collision_rate"]) * w
         merged["colliding_segments"] = merged.get("colliding_segments", 0) + int(
             row["colliding_segments"]
         )
@@ -367,13 +411,204 @@ def decode_buckets(model, process, batches, steps: int, generator) -> dict:
         ]
     if weight <= 0.0:
         return {}
-    for key in ("gauge_violation_rate", "start_error_m", "goal_error_m"):
+    for key in ("gauge_violation_rate", "start_error_m", "goal_error_m",
+                "second_difference_mean_m", "collision_rate"):
         merged[key] = merged[key] / weight
     # Pooled RMSE, not the mean of per-batch RMSEs: the per-batch value is a root mean
     # square over its own points, so the squared error is what pools exactly.
     merged["rmse_m"] = float(np.sqrt(sse / weight))
     merged["num_maps"] = len(batches)
     return merged
+
+
+def _clearance_of(trajectory, batch, samples_per_segment: int = 4) -> float:
+    """Smallest SDF value along a polyline, in the units the map loss uses."""
+    from gauge_trajectory_diffusion.losses.map_collision_loss import polyline_samples
+    from gauge_trajectory_diffusion.utils.map_sampling import sdf_with_outside_continuation
+
+    points, valid = polyline_samples(trajectory, batch.sample_mask, samples_per_segment)
+    values, _inside = sdf_with_outside_continuation(batch.map_sdf, points, batch.map_meta)
+    if not bool(valid.any()):
+        return float("nan")
+    return float(values[valid].min())
+
+
+def audit_clearance(dirs, required: float, samples_per_segment: int = 4) -> dict:
+    """Net-distance audit over every sample that will be trained on."""
+    worst = float("inf")
+    offenders = []
+    for path in dirs:
+        batch = collate_maze_samples([sample_arrays(load_sample(path))])
+        clearance = _clearance_of(batch.trajectory_gt, batch, samples_per_segment)
+        worst = min(worst, clearance)
+        if not clearance >= required:
+            offenders.append({"sample": path.name, "min_clearance_m": clearance})
+    return {
+        "samples": len(dirs),
+        "required_m": required,
+        "min_clearance_m": worst if dirs else None,
+        "n_offenders": len(offenders),
+        "offenders": offenders[:20],
+    }
+
+
+class _GTOracle:
+    """Perfect denoiser for one batch, used only to smoke-test the sampling chain.
+
+    It returns the epsilon that makes q0_hat exactly Norm_L(F^{-1}_{P,lambda_t}(GT)), so a
+    three-step DDIM has to reproduce the ground-truth curve.  A random network cannot do
+    that: its x0_hat leaves the inverse-map domain and the sampler must raise.
+    """
+
+    def __init__(self, process, batch):
+        self.process = process
+        self.gt = batch.trajectory_gt.detach()
+        self.polys = batch.polys()
+
+    def __call__(self, u_t, x_t, t, progress, occupancy, sdf, start_goal, map_meta, mask):
+        process = self.process
+        lam = process.lambda_and_progress(t)[0].to(x_t.dtype).reshape(-1)
+        q0 = process.standardise(inverse(self.gt, self.polys, lam=lam))
+        q = process.standardise(inverse(x_t, self.polys, lam=lam))
+        abar = process.diffusion.alphas_cumprod.to(device=x_t.device, dtype=x_t.dtype)
+        a = abar[t].view(-1, 1, 1)
+        return (q - a.sqrt() * q0) / (1.0 - a).sqrt()
+
+def run_preflight(model, process, trainer, batches, *, cfg, latent_scaler, gauge_scaler,
+                  schedule, seed: int, out_dir, audit_dirs, steps: int = 3,
+                  generator=None) -> dict:
+    """The pre-training acceptance gate.  Never steps the optimiser."""
+    report = {"checks": [], "ok": True}
+
+    def record(name: str, ok: bool, detail: dict) -> None:
+        report["checks"].append({"check": name, "ok": bool(ok), "detail": detail})
+        if not ok:
+            report["ok"] = False
+
+    required = float(process.losses.required_clearance)
+    for batch in batches:
+        label = (f"{int(batch.map_occ.shape[-2])}x{int(batch.map_occ.shape[-1])}"
+                 f"@{float(batch.map_meta.resolution):g}m")
+        valid = batch.sample_mask
+        gauge = gauge_values(batch.trajectory_gt, batch.polys())
+        worst_gauge = float(gauge.masked_fill(~valid, 0.0).max())
+        record(f"geometry:GT inside its own polygons [{label}]", worst_gauge <= 1.0,
+               {"max_gauge": worst_gauge})
+        start_gap = float((batch.trajectory_gt[:, 0] - batch.start_goal[:, 0]).abs().max())
+        goal_gap = float((batch.trajectory_gt[:, -1] - batch.start_goal[:, 1]).abs().max())
+        record(f"geometry:endpoints are the effective GT endpoints [{label}]",
+               max(start_gap, goal_gap) <= 1e-5,
+               {"start_gap_m": start_gap, "goal_gap_m": goal_gap})
+        clearance = _clearance_of(batch.trajectory_gt, batch, process.losses.map_samples_per_segment)
+        record(f"geometry:GT net distance >= {required:g} m [{label}]", clearance >= required,
+               {"min_clearance_m": clearance, "required_m": required})
+
+    audit = audit_clearance(audit_dirs, required, process.losses.map_samples_per_segment)
+    report["clearance_audit"] = audit
+    record("geometry:whole-dataset net distance", audit["n_offenders"] == 0,
+           {"samples": audit["samples"], "min_clearance_m": audit["min_clearance_m"],
+            "n_offenders": audit["n_offenders"], "offenders": audit["offenders"]})
+
+    device = next(model.parameters()).device
+    batch = batches[0].to(device)
+    model.train()
+    scalar = trainer.evaluate(batch)
+    record("loss:four terms finite", all(np.isfinite(scalar[k]) for k in
+           ("loss", "loss_epsilon", "loss_gt", "loss_map", "loss_smooth")), scalar)
+    record("loss:target mode is time varying", process.losses.target_mode == "time_varying",
+           {"target_mode": process.losses.target_mode})
+
+    weights = {
+        "loss_epsilon_weighted": process.losses.epsilon_weight,
+        "loss_gt_weighted": process.losses.gt_weight,
+        "loss_map_weighted": process.losses.map_weight,
+        "loss_smooth_weighted": process.losses.smoothness_weight,
+    }
+    for key, weight in weights.items():
+        trainer.optimizer.zero_grad(set_to_none=True)
+        term = trainer.loss(batch)[key]
+        term.backward()
+        grads = [p.grad for p in model.parameters() if p.grad is not None]
+        finite = all(bool(torch.isfinite(g).all()) for g in grads)
+        total = float(torch.sqrt(sum((g.double() ** 2).sum() for g in grads))) if grads else 0.0
+        record(f"gradient:{key}",
+               finite and (total > 0.0 or float(weight) == 0.0),
+               {"grad_norm": total, "weight": float(weight), "finite": finite})
+    trainer.optimizer.zero_grad(set_to_none=True)
+
+    model.eval()
+    label0 = (f"{int(batch.map_occ.shape[-2])}x{int(batch.map_occ.shape[-1])}"
+              f"@{float(batch.map_meta.resolution):g}m")
+    with torch.no_grad():
+        try:
+            random_result = ddim_sample_trajectory(
+                model, process, batch, batch.polys(), steps=steps,
+                generator=generator, restore_endpoints=False,
+            )
+            random_detail = {"outcome": "sampled", "steps": int(random_result.steps),
+                             "finite": bool(torch.isfinite(random_result.trajectory).all())}
+            random_ok = random_detail["finite"]
+        except RewrapError as exc:
+            message = str(exc)
+            random_detail = {"outcome": "RewrapError", "message": message[:400]}
+            random_ok = ("failing samples" in message
+                         and "minimum inverse denominator" in message)
+        except Exception as exc:  # a plain crash is not an acceptable failure mode
+            random_detail = {"outcome": type(exc).__name__, "message": str(exc)[:400]}
+            random_ok = False
+    record(f"ddim:untrained model fails loudly instead of projecting [{label0}]",
+           random_ok, random_detail)
+
+    # A perfect denoiser must reproduce GT through the same chain: this checks the
+    # re-encode, the lambda schedule and the final lambda=1 decode on real data.
+    for target in batches:
+        target = target.to(device)
+        oracle = _GTOracle(process, target)
+        with torch.no_grad():
+            exact = ddim_sample_trajectory(
+                oracle, process, target, target.polys(), steps=steps,
+                generator=generator, restore_endpoints=False,
+            )
+        drift = float((exact.trajectory - target.trajectory_gt).abs().max())
+        label_t = (f"{int(target.map_occ.shape[-2])}x{int(target.map_occ.shape[-1])}"
+                   f"@{float(target.map_meta.resolution):g}m")
+        record(f"ddim:{steps}-step oracle reproduces GT [{label_t}]",
+               drift <= 1e-4 and int(exact.steps) == int(steps),
+               {"max_abs_drift_m": drift, "steps": int(exact.steps)})
+
+    with torch.no_grad():
+        for points in (128, 256):
+            dense = torch.nn.functional.interpolate(
+                batch.trajectory_gt.transpose(1, 2), size=points, mode="linear", align_corners=True
+            ).transpose(1, 2)
+            mask_n = torch.ones(batch.batch, points, dtype=torch.bool, device=dense.device)
+            t = torch.full((batch.batch,), process.num_timesteps // 2, dtype=torch.long,
+                           device=dense.device)
+            lam, progress = process.lambda_and_progress(t)
+            u_in = process.gauge_input_scaler.torch_norm(dense)
+            eps_hat = model(u_in, dense, t, progress.to(dense.dtype), batch.map_occ,
+                            batch.map_sdf, batch.start_goal, batch.map_meta, mask_n)
+            record(f"forward:N={points}", tuple(eps_hat.shape) == (batch.batch, points, 2)
+                   and bool(torch.isfinite(eps_hat).all()),
+                   {"shape": list(eps_hat.shape)})
+
+    path = Path(out_dir) / "preflight_checkpoint.pt"
+    payload = _checkpoint(model, cfg, latent_scaler, gauge_scaler, schedule, seed, 0, 0,
+                          float("inf"), target_mode=process.losses.target_mode,
+                          loss_config=process.describe()["losses"], config_used=cfg)
+    torch.save(payload, path)
+    reloaded = torch.load(path, map_location="cpu", weights_only=False)
+    keys_ok = all(k in reloaded for k in ("target_mode", "loss_config", "config", "scalers"))
+    missing = model.load_state_dict(reloaded["model"])
+    record("checkpoint:round trip", keys_ok and not missing.missing_keys
+           and reloaded["target_mode"] == process.losses.target_mode,
+           {"keys": sorted(k for k in ("target_mode", "loss_config", "config", "scalers")
+                           if k in reloaded),
+            "target_mode": reloaded.get("target_mode"),
+            "loss_config": reloaded.get("loss_config")})
+    report["process"] = process.describe()
+    report["target_diagnostics"] = process.target_diagnostics(batch)
+    return report
 
 
 def _resolution_of(sample_id: str) -> int:
@@ -424,12 +659,12 @@ def main(argv=None) -> int:
                                   abar_min=float(cfg["diffusion"]["alpha_bar_min"]),
                                   device=str(device))
     started = time.time()
-    target_mode = str(
-        getattr(args, "target_mode", None) or cfg.get("loss", {}).get("target_mode", "static")
-    )
+    target_mode = str(cli_or_config(
+        args, "target_mode", str(cfg.get("loss", {}).get("target_mode", "time_varying"))
+    ))
+    gamma = float(cli_or_config(args, "gamma", float(cfg.get("gauge", {}).get("gamma", 1.0))))
     latent_scaler, gauge_scaler, schedule, scaler_diag = prepare_scalers(
-        train_dirs, diffusion, device, seed=args.seed, gamma=float(args.gamma or 1.0),
-        target_mode=target_mode,
+        train_dirs, diffusion, device, seed=args.seed, gamma=gamma, target_mode=target_mode,
     )
     print(f"scalers fitted in {time.time() - started:.1f}s; "
           f"lambda_max={scaler_diag['lambda_max']:.1f}", flush=True)
@@ -499,7 +734,44 @@ def main(argv=None) -> int:
         "schedule": {"lambda_max": float(schedule.lambda_max), "gamma": float(schedule.gamma)},
         "diagnostics": scaler_diag,
     }, indent=2, default=float), encoding="utf-8")
-    (out / "config_used.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    # The audit needs the configuration that actually took effect, not the raw YAML:
+    # CLI overrides, the calibrated lambda_max and the resolved loss block must survive
+    # into the checkpoint so a reload reproduces the run.
+    resolved_cfg = json.loads(json.dumps(cfg, default=str))
+    resolved_cfg.setdefault("loss", {}).update(process.describe()["losses"])
+    resolved_cfg.setdefault("gauge", {})
+    resolved_cfg["gauge"]["gamma"] = float(schedule.gamma)
+    resolved_cfg["gauge"]["lambda_max"] = float(schedule.lambda_max)
+    resolved_cfg.setdefault("training", {}).update({
+        "epochs": int(training.epochs), "batch_size": int(training.batch_size),
+        "lr": float(training.lr), "grad_clip": float(training.grad_clip),
+        "device": str(device), "seed": int(args.seed), "ddim_steps": int(args.ddim_steps),
+        "data": str(args.data),
+    })
+    (out / "config_used.yaml").write_text(
+        yaml.safe_dump(resolved_cfg, sort_keys=False), encoding="utf-8"
+    )
+
+    if args.preflight_only:
+        unique = {}
+        for batch in fixed_val + sample_batches:
+            unique[(int(batch.map_occ.shape[-2]), int(batch.map_occ.shape[-1]),
+                    float(batch.map_meta.resolution))] = batch
+        report = run_preflight(
+            model, process, trainer, list(unique.values()), cfg=resolved_cfg,
+            latent_scaler=latent_scaler, gauge_scaler=gauge_scaler, schedule=schedule,
+            seed=int(args.seed), out_dir=out, audit_dirs=list(train_dirs) + list(val_dirs),
+            steps=3, generator=torch.Generator(device="cpu").manual_seed(args.seed),
+        )
+        (out / "preflight.json").write_text(
+            json.dumps(report, indent=2, default=float), encoding="utf-8"
+        )
+        for check in report["checks"]:
+            print(("PASS " if check["ok"] else "FAIL ") + check["check"], flush=True)
+        print(json.dumps({"ok": report["ok"],
+                          "failed": [c["check"] for c in report["checks"] if not c["ok"]]},
+                         indent=2), flush=True)
+        return 0 if report["ok"] else 1
 
     metrics_path = out / "metrics.jsonl"
     best = float("inf")
@@ -512,13 +784,15 @@ def main(argv=None) -> int:
         total, count = 0.0, 0
         parts = {}
         for batch in train_loader:
-            out_loss = trainer.train_step(batch.to(device))
-            total += float(out_loss["loss"])
+            step_loss = trainer.train_step(batch.to(device))
+            total += float(step_loss["loss"])
             count += 1
             step += 1
-            for key, value in out_loss.items():
-                if key != "loss" and isinstance(value, (int, float)):
-                    parts[key] = parts.get(key, 0.0) + float(value)
+            for key, value in step_loss.items():
+                # step/lr are per-step counters, already written on the row below.
+                if key in ("loss", "step", "lr") or not isinstance(value, (int, float)):
+                    continue
+                parts[key] = parts.get(key, 0.0) + float(value)
             if args.max_steps and step >= args.max_steps:
                 break
         lr = trainer.on_epoch_end()
@@ -542,13 +816,17 @@ def main(argv=None) -> int:
                   f"val {row['val']['loss']:.4f} lr {lr:.2e} {row['train_s']:.1f}s", flush=True)
             if row["val"]["loss"] < best:
                 best = row["val"]["loss"]
-                torch.save(_checkpoint(trainer.model, cfg, latent_scaler, gauge_scaler,
+                torch.save(_checkpoint(trainer.model, resolved_cfg, latent_scaler, gauge_scaler,
                                        schedule, args.seed, epoch, step, best,
-                                       target_mode=target_mode),
+                                       target_mode=target_mode,
+                                       loss_config=process.describe()["losses"],
+                                       config_used=resolved_cfg),
                            out / "best.pt")
-        torch.save(_checkpoint(trainer.model, cfg, latent_scaler, gauge_scaler,
+        torch.save(_checkpoint(trainer.model, resolved_cfg, latent_scaler, gauge_scaler,
                                schedule, args.seed, epoch, step, best,
-                               target_mode=target_mode), out / "last.pt")
+                               target_mode=target_mode,
+                               loss_config=process.describe()["losses"],
+                               config_used=resolved_cfg), out / "last.pt")
         if args.max_steps and step >= args.max_steps:
             print("max steps reached", flush=True)
             break

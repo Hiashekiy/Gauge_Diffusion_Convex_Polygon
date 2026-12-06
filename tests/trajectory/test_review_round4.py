@@ -25,6 +25,7 @@ from gauge_trajectory_diffusion.data.maze_dataset import (
     bucket_batch_count,
     resolution_buckets,
 )
+from gauge_trajectory_diffusion.data.maze_samples import INTERSECTION_SCHEME
 from gauge_trajectory_diffusion.diffusion.gauge_schedule import ScheduleError, lambda_max_from_gauge
 from gauge_trajectory_diffusion.diffusion.scalers import ScalerError, combine_coord_scalers, fit_latent_scaler
 from gauge_trajectory_diffusion.geometry.pointwise_gauge import INVERSE_ERRORS, inverse
@@ -108,13 +109,15 @@ def test_endpoint_pair_without_a_map_height_keeps_the_image_frame():
     assert np.allclose(record["start_xy_m"], [0.5, 1.0])
 
 
-def test_intersection_region_parts_pin_the_last_point_to_both_regions():
+def test_intersection_region_parts_close_the_last_segment_only():
     module = load_script("prepare_intersection_regions_parts", "prepare_intersection_regions.py")
     n_points = 5
     assert module.region_parts(0, n_points) == [0]
     assert module.region_parts(1, n_points) == [0, 1]
     assert module.region_parts(3, n_points) == [2, 3]
-    assert module.region_parts(n_points - 1, n_points) == [n_points - 2, n_points - 1]
+    # P_{N-1} = R_{N-2}: the last point closes segment N-2 and must not be intersected
+    # with the final station region, which the QP never constrained it to.
+    assert module.region_parts(n_points - 1, n_points) == [n_points - 2]
 
 
 def test_built_regions_are_intersections_of_neighbouring_stations(scratch):
@@ -159,8 +162,9 @@ def test_built_regions_are_intersections_of_neighbouring_stations(scratch):
     n_planes = np.asarray(arrays["region_n_planes"])
     assert n_planes[0] == 4
     assert n_planes[1] == 8
-    assert n_planes[-1] == 8
+    assert n_planes[-1] == 4
     assert str(arrays["coordinate_frame"]) == PHYSICAL_FRAME
+    assert str(arrays["scheme"]) == INTERSECTION_SCHEME
     assert float(arrays["gt_max_violation"]) <= 1e-9
 
 
@@ -296,7 +300,8 @@ def test_decode_metrics_checks_collisions_in_the_image_frame(monkeypatch, batch)
 
     monkeypatch.setattr(validate_module, "segment_collisions", record)
 
-    process = SimpleNamespace(losses=SimpleNamespace(target_mode="static"))
+    process = SimpleNamespace(losses=SimpleNamespace(
+        target_mode="static", required_clearance=0.35, map_samples_per_segment=4))
     row = module.decode_metrics(None, process, batch, 2, torch.Generator().manual_seed(0))
 
     resolution = float(batch.map_meta.resolution)

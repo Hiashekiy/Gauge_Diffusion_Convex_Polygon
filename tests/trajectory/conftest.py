@@ -6,6 +6,8 @@ model, exactly the objects the tests need to check shapes, geometry and loss wir
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 import torch
 
@@ -78,6 +80,12 @@ def process(batch, diffusion):
         gauge_input_scaler=gauge_input,
         losses=LossConfig(),
     )
+
+
+@pytest.fixture(scope="session")
+def static_process(process):
+    """The same process pinned to the static chain, for the q-space DDIM invariants."""
+    return dataclasses.replace(process, losses=LossConfig(target_mode="static"))
 
 
 @pytest.fixture(scope="session")

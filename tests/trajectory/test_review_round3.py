@@ -17,7 +17,7 @@ import torch
 from gauge_polygon_star.geometry.gauge import InverseMapDomainError
 from gauge_trajectory_diffusion.data.maze_dataset import ResolutionBucketBatchSampler
 from gauge_trajectory_diffusion.data.maze_samples import PHYSICAL_FRAME, load_sample
-from gauge_trajectory_diffusion.diffusion.process import _second_difference_loss
+from gauge_trajectory_diffusion.diffusion.process import _gt_second_difference_loss
 from gauge_trajectory_diffusion.diffusion.sample import RewrapError, sample_time_varying
 from gauge_trajectory_diffusion.geometry.pointwise_gauge import PointwisePolygons
 from gauge_trajectory_diffusion.utils.coordinate_transform import MapGeometry
@@ -79,10 +79,11 @@ def test_checkpoint_gamma_is_used_by_evaluation():
 def test_smoothness_loss_does_not_change_when_all_weights_scale():
     torch.manual_seed(0)
     x = torch.randn(2, 12, 2)
+    gt = torch.randn(2, 12, 2)
     mask = torch.ones(2, 12, dtype=torch.bool)
     weight = torch.tensor([1.0, 2.0])
-    base = _second_difference_loss(x, mask, weight)
-    scaled = _second_difference_loss(x, mask, 3.0 * weight)
+    base = _gt_second_difference_loss(x, gt, mask, weight)
+    scaled = _gt_second_difference_loss(x, gt, mask, 3.0 * weight)
     assert torch.allclose(base, scaled, atol=1e-6)
 
 

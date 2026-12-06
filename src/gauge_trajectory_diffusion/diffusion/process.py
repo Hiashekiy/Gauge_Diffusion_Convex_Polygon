@@ -37,11 +37,22 @@ class LossConfig:
     map_weight: float = 0.1
     snr_weighting: bool = True
     snr_reference: float = 1.0
+    robot_radius: float = 0.25
     safe_clearance: float = 0.1
-    target_mode: str = "static"
+    target_mode: str = "time_varying"
     map_samples_per_segment: int = DEFAULT_SAMPLES_PER_SEGMENT
     huber_delta: float = 1.0
     smoothness_weight: float = 0.0
+    smoothness_beta: float = 1.0
+
+    @property
+    def required_clearance(self) -> float:
+        """``d_required = robot_radius + safe_clearance``.
+
+        One net-distance definition feeds the map loss, the GT clearance audit and the
+        final acceptance check, so a trajectory that passes one of them passes all three.
+        """
+        return float(self.robot_radius) + float(self.safe_clearance)
 
     @classmethod
     def from_dict(cls, block: dict | None) -> "LossConfig":
@@ -52,13 +63,15 @@ class LossConfig:
             map_weight=float(block.get("map_weight", 0.1)),
             snr_weighting=bool(block.get("snr_weighting", True)),
             snr_reference=float(block.get("snr_reference", 1.0)),
+            robot_radius=float(block.get("robot_radius", 0.25)),
             safe_clearance=float(block.get("safe_clearance", 0.1)),
             map_samples_per_segment=int(
                 block.get("map_samples_per_segment", DEFAULT_SAMPLES_PER_SEGMENT)
             ),
             huber_delta=float(block.get("huber_delta", 1.0)),
-            target_mode=str(block.get("target_mode", "static")),
+            target_mode=str(block.get("target_mode", "time_varying")),
             smoothness_weight=float(block.get("smoothness_weight", 0.0)),
+            smoothness_beta=float(block.get("smoothness_beta", 1.0)),
         )
 
     def validate(self) -> None:
@@ -67,46 +80,61 @@ class LossConfig:
                 raise ProcessError(f"{name} must be >= 0, got {getattr(self, name)}")
         if self.snr_reference <= 0.0:
             raise ProcessError(f"snr_reference must be > 0, got {self.snr_reference}")
+        if self.robot_radius < 0.0:
+            raise ProcessError(f"robot_radius must be >= 0, got {self.robot_radius}")
         if self.safe_clearance < 0.0:
             raise ProcessError(f"safe_clearance must be >= 0, got {self.safe_clearance}")
+        if self.smoothness_beta <= 0.0:
+            raise ProcessError(f"smoothness_beta must be > 0, got {self.smoothness_beta}")
         if self.target_mode not in ("static", "time_varying"):
             raise ProcessError(f"target_mode must be 'static' or 'time_varying', got {self.target_mode!r}")
         if self.map_samples_per_segment < 0:
             raise ProcessError("map_samples_per_segment must be >= 0")
 
 
-def _second_difference_loss(x: torch.Tensor, mask: torch.Tensor | None,
-                            weight: torch.Tensor | None = None,
-                            delta: float = 1.0) -> torch.Tensor:
-    """Weighted mean Huber second difference of the decoded trajectory, in metres.
+def _gt_second_difference_loss(
+    x: torch.Tensor,
+    gt: torch.Tensor,
+    mask: torch.Tensor,
+    weight: torch.Tensor | None = None,
+    beta: float = 1.0,
+) -> torch.Tensor:
+    """``sum m * SmoothL1_beta(D^2 x - D^2 x_GT) / (2 * sum m)`` in metres.
 
-    This is a stability penalty, not geometric curvature (which would be ``1/m``).
-    The Huber cap matters in the time-varying frame: the clean estimate is only
-    defined up to ``1/sqrt(abar_t)``, so a raw squared second difference at high
-    noise would explode.  Normalising by ``sum(weight)`` matches the other terms, so
-    changing the overall SNR scale no longer rescales this penalty relative to them.
+    The penalty is the mismatch against the GT second difference, not the magnitude of
+    ``D^2 x``.  A curve the GT also draws costs nothing there; a zig-zag or a
+    straightened corner is charged for the difference.  The two coordinate components are
+    scored separately, because collapsing them into a norm would make the cost depend on
+    the heading.  Endpoints are pinned to the GT start and goal before differencing, so
+    the interior differences see hard endpoints rather than free ones.
     """
 
+    if x.shape != gt.shape:
+        raise ProcessError(
+            f"x and gt must share a shape, got {tuple(x.shape)} and {tuple(gt.shape)}"
+        )
     if x.shape[1] < 3:
         return x.new_zeros(())
-    second = x[:, 2:] - 2.0 * x[:, 1:-1] + x[:, :-2]
-    valid = (
-        mask[:, 2:] & mask[:, 1:-1] & mask[:, :-2]
-        if mask is not None
-        else torch.ones(second.shape[:2], dtype=torch.bool, device=x.device)
-    )
-    norm = torch.sqrt((second * second).sum(dim=-1) + 1e-12)
-    values = torch.where(norm < delta, 0.5 * norm * norm, delta * (norm - 0.5 * delta))
+    hard = x.clone()
+    hard[:, 0] = gt[:, 0]
+    hard[:, -1] = gt[:, -1]
+    second = hard[:, 2:] - 2.0 * hard[:, 1:-1] + hard[:, :-2]
+    second_gt = gt[:, 2:] - 2.0 * gt[:, 1:-1] + gt[:, :-2]
+    residual = second - second_gt
+    valid = mask[:, 2:] & mask[:, 1:-1] & mask[:, :-2]
     if not bool(valid.any()):
         return x.new_zeros(())
-    w = (
-        weight[:, None].expand_as(values)
-        if weight is not None and weight.dim() == 1
-        else weight if weight is not None else torch.ones_like(values)
-    )
-    numerator = (values * w * valid).sum()
-    denominator = (w * valid).sum().clamp_min(1e-12)
-    return numerator / denominator
+    magnitude = residual.abs()
+    if beta > 0.0:
+        values = torch.where(
+            magnitude < beta, 0.5 * magnitude * magnitude / beta, magnitude - 0.5 * beta
+        )
+    else:
+        values = magnitude
+    counts = valid.to(values.dtype)
+    scale = counts if weight is None else counts * weight.reshape(-1, 1).to(values.dtype)
+    # Each internal point carries two components, hence the factor of two.
+    return (values * scale.unsqueeze(-1)).sum() / (2.0 * scale.sum()).clamp_min(1e-12)
 
 
 @dataclass
@@ -262,45 +290,79 @@ class TrajectoryDiffusionProcess:
         loss_eps = epsilon_mse(eps_hat, eps, mask)
         q0_hat = predict_q0(self.diffusion, q_t, t, eps_hat)
         z0_hat = self.unstandardise(q0_hat)
-        # Every step is supervised in real space, decoded through the frame that
-        # produced it: the time-varying frame when the target is time varying, the
-        # static frame otherwise.  SNR weighting plus the Huber caps keep the
-        # 1/sqrt(abar_t) amplification at high noise from dominating the sum.
+        # One physical prediction, used by all three real-space terms.  Decoding the GT
+        # and smoothness terms through lambda = 1 while the map term used lambda_t would
+        # supervise three different geometries.
         x_at_t = forward(z0_hat, polys, lam) if tv_target else forward(z0_hat, polys, lam=1.0)
-        x_static = forward(z0_hat, polys, lam=1.0)
         weight = self.snr_weight(t) if self.losses.snr_weighting else None
         loss_gt = trajectory_huber(
             x_at_t, batch.trajectory_gt, mask, weight=weight, delta=self.losses.huber_delta
         )
-        loss_smooth = _second_difference_loss(
-            x_at_t, mask, weight, delta=self.losses.huber_delta
+        loss_smooth = _gt_second_difference_loss(
+            x_at_t, batch.trajectory_gt, mask, weight=weight, beta=self.losses.smoothness_beta
         )
         loss_map = map_collision_loss(
             x_at_t,
             batch.map_sdf,
             batch.map_meta,
-            self.losses.safe_clearance,
+            self.losses.required_clearance,
             mask,
             weight=weight,
             samples_per_segment=self.losses.map_samples_per_segment,
         )
-        total = (
-            self.losses.epsilon_weight * loss_eps
-            + self.losses.gt_weight * loss_gt
-            + self.losses.map_weight * loss_map
-            + self.losses.smoothness_weight * loss_smooth
-        )
+        weighted = {
+            "loss_epsilon_weighted": self.losses.epsilon_weight * loss_eps,
+            "loss_gt_weighted": self.losses.gt_weight * loss_gt,
+            "loss_map_weighted": self.losses.map_weight * loss_map,
+            "loss_smooth_weighted": self.losses.smoothness_weight * loss_smooth,
+        }
+        total = sum(weighted.values())
         return {
             "loss": total,
             "loss_epsilon": loss_eps,
             "loss_gt": loss_gt,
             "loss_map": loss_map,
             "loss_smooth": loss_smooth,
+            "loss_epsilon_weighted": weighted["loss_epsilon_weighted"],
+            "loss_gt_weighted": weighted["loss_gt_weighted"],
+            "loss_map_weighted": weighted["loss_map_weighted"],
+            "loss_smooth_weighted": weighted["loss_smooth_weighted"],
             "snr_weight": float(weight.mean()) if weight is not None else 1.0,
             "target_mode": self.losses.target_mode,
             "lambda_t": float(lam.mean()),
             "t_mean": float(t.to(torch.float32).mean()),
+            "required_clearance": self.losses.required_clearance,
         }
+
+    @torch.no_grad()
+    def target_diagnostics(self, batch, timesteps: tuple[int, ...] | None = None) -> dict:
+        """Per-timestep statistics of ``q_0^{(t)}``; the latent scaler stays shared.
+
+        ``q_0^{(t)} = Norm_L(F_{P,\lambda_t}^{-1}(X_GT))`` changes distribution with
+        ``t`` even though one affine latent frame is used everywhere.  Reporting the
+        spread per timestep makes a badly shaped schedule visible before training rather
+        than as an unexplained loss plateau.
+        """
+        steps = timesteps or (0, self.num_timesteps // 2, self.num_timesteps - 1)
+        polys = batch.polys()
+        rows = []
+        for index in sorted({int(min(max(s, 0), self.num_timesteps - 1)) for s in steps}):
+            t = torch.full(
+                (batch.batch,), index, dtype=torch.long, device=batch.trajectory_gt.device
+            )
+            lam, _ = self.lambda_and_progress(t)
+            z0 = inverse(batch.trajectory_gt, polys, lam=lam.to(batch.trajectory_gt.dtype))
+            q0 = self.standardise(z0)
+            rows.append(
+                {
+                    "t": index,
+                    "lambda_t": float(lam[0]),
+                    "q0_mean": float(q0.mean()),
+                    "q0_std": float(q0.std()),
+                    "q0_abs_max": float(q0.abs().max()),
+                }
+            )
+        return {"steps": rows}
 
     # ------------------------------------------------------------ bookkeeping
     def describe(self) -> dict:
@@ -311,11 +373,18 @@ class TrajectoryDiffusionProcess:
             "latent_scaler": self.latent_scaler.to_dict(),
             "gauge_input_scaler": self.gauge_input_scaler.to_dict(),
             "losses": {
+                "target_mode": self.losses.target_mode,
                 "epsilon_weight": self.losses.epsilon_weight,
                 "gt_weight": self.losses.gt_weight,
                 "map_weight": self.losses.map_weight,
+                "smoothness_weight": self.losses.smoothness_weight,
+                "smoothness_beta": self.losses.smoothness_beta,
+                "huber_delta": self.losses.huber_delta,
                 "snr_weighting": self.losses.snr_weighting,
                 "snr_reference": self.losses.snr_reference,
+                "robot_radius": self.losses.robot_radius,
                 "safe_clearance": self.losses.safe_clearance,
+                "required_clearance": self.losses.required_clearance,
+                "map_samples_per_segment": self.losses.map_samples_per_segment,
             },
         }

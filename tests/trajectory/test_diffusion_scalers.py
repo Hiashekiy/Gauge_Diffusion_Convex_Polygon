@@ -73,7 +73,8 @@ def test_network_input_is_the_gauge_image_not_the_latent(process, batch):
     assert float(gauge_values(process.decode(process.standardise(z_t), batch.polys()), batch.polys()).max()) < 1.0
 
 
-def test_ddim_updates_only_q_and_stays_in_q_space(process, batch):
+def test_ddim_updates_only_q_and_stays_in_q_space(static_process, batch):
+    process = static_process
     model = _ZeroModel()
     result = sample(model, process, batch, batch.polys(), steps=4)
     assert model.calls == 4
@@ -89,7 +90,8 @@ def test_ddim_updates_only_q_and_stays_in_q_space(process, batch):
     assert torch.allclose(result.trajectory[:, -1], start_goal[:, 1], atol=1e-4)
 
 
-def test_sampling_uses_one_polygon_set_for_the_whole_loop(process, batch):
+def test_sampling_uses_one_polygon_set_for_the_whole_loop(static_process, batch):
+    process = static_process
     model = _ZeroModel()
     small = batch.polys()
     result = sample(model, process, batch, small, steps=3)

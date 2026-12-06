@@ -32,7 +32,6 @@ from gauge_trajectory_diffusion.diffusion.sample import (  # noqa: E402
     RewrapError,
     SamplingError,
     sample,
-    sample_time_varying,
 )
 from gauge_trajectory_diffusion.diffusion.scalers import TrajectoryScalers  # noqa: E402
 from gauge_trajectory_diffusion.geometry.pointwise_gauge import gauge_values  # noqa: E402
@@ -46,7 +45,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 
-def build_process(state: dict, target_mode: str = "static") -> TrajectoryDiffusionProcess:
+def build_process(state: dict, target_mode: str = "time_varying") -> TrajectoryDiffusionProcess:
     scalers = state["scalers"]
     diffusion = GaussianDiffusion(num_timesteps=int(state["diffusion"]["num_timesteps"]),
                                   schedule=str(state["diffusion"]["schedule"]),
@@ -192,7 +191,7 @@ def main(argv=None) -> int:
 
     state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     if args.target_mode is None:
-        args.target_mode = str(state.get("target_mode", "static"))
+        args.target_mode = str(state.get("target_mode", "time_varying"))
     import inspect
 
     ctor = inspect.signature(MapConditionedTrajectoryModel.__init__).parameters
@@ -221,54 +220,30 @@ def main(argv=None) -> int:
         sample_data = load_sample(directory)
         batch = collate_maze_samples([sample_arrays(sample_data)])
         generator = torch.Generator(device="cpu").manual_seed(args.seed)
-        restored = True
-        restore_attempted = True
-        sampler = (lambda **kw: sample_time_varying(
-            model, process, batch, batch.polys(), steps=args.ddim_steps,
-            generator=generator, **kw)) if args.target_mode == "time_varying" else (
-            lambda **kw: sample(model, process, batch, batch.polys(), steps=args.ddim_steps,
-                                eta=0.0, generator=generator, **kw))
+        # sample() dispatches on the process mode, so the evaluation cannot silently run
+        # a different chain from the one the checkpoint was trained with.  A sample that
+        # cannot be re-encoded, or whose endpoints cannot be restored, is a failure; the
+        # old code retried with restore_endpoints=False and still reported success.
         try:
-            result = sampler()
-        except RewrapError as exc:
-            print(f"  re-wrap failed, sample rejected: {exc}", flush=True)
+            result = sample(model, process, batch, batch.polys(), steps=args.ddim_steps,
+                            generator=generator)
+        except (RewrapError, SamplingError) as exc:
+            print(f"  sampling failed, sample rejected: {exc}", flush=True)
             records.append({
                 "sample": directory.name, "map": sample_data.map_id,
                 "status": "rejected", "reason": str(exc),
             })
             continue
-        except SamplingError as exc:
-            restored = False
-            print(f"  endpoint restore failed ({exc}); sampling without endpoint restore", flush=True)
-            try:
-                result = sampler(restore_endpoints=False)
-            except RewrapError as inner:
-                print(f"  re-wrap failed without endpoint restore, sample rejected: {inner}", flush=True)
-                records.append({
-                    "sample": directory.name, "map": sample_data.map_id,
-                    "status": "rejected", "reason": str(inner),
-                })
-                continue
-            except SamplingError as inner:
-                print(f"  sampling failed without endpoint restore, sample rejected: {inner}", flush=True)
-                records.append({
-                    "sample": directory.name, "map": sample_data.map_id,
-                    "status": "rejected", "reason": str(inner),
-                })
-                continue
         trajectory = result.trajectory[0].detach().cpu().numpy()
+        effective = np.stack([sample_data.trajectory[0], sample_data.trajectory[-1]])
         row = {
             "sample": directory.name, "map": sample_data.map_id,
             "status": "ok",
-            "endpoint_restore_attempted": restore_attempted,
-            "endpoint_restored": restored,
-            "endpoint_restore_fallback": not restored,
+            "endpoint_restore_attempted": True,
+            "endpoint_restored": True,
         }
-        if getattr(result, "rewrap_failures", None) is not None:
-            row["rewrap_failures"] = int(result.rewrap_failures.sum())
-            row["rewrap_recoveries"] = int(result.rewrap_recoveries.sum())
         row.update(metrics(trajectory, sample_data.trajectory, sample_data.occupancy,
-                           batch.polys(), sample_data.resolution_m, sample_data.start_goal))
+                           batch.polys(), sample_data.resolution_m, effective))
         records.append(row)
         arrays = sample_arrays(sample_data)
         items.append({"occupancy": arrays["occupancy"][0], "trajectory": sample_data.trajectory,

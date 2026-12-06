@@ -30,6 +30,12 @@ from maze_pilot.coords import (
 
 MIN_PLANE_DISTANCE = 1e-4
 PHYSICAL_FRAME = "physical_y_up_pixel_centre"
+# P_0 = R_0, P_i = R_{i-1} intersect R_i, P_{N-1} = R_{N-2}.  The last point closes
+# segment N-2, so it must not additionally be intersected with the final station region.
+# The scheme marker makes a file from an earlier layout unloadable instead of silently
+# wrong.
+INTERSECTION_SCHEME = "pointwise_gauge_p_i_is_r_i_minus_1_and_r_i_v2"
+GT_INSIDE_TOLERANCE = 1e-3
 LEGACY_IMAGE_FRAME = "image_y_down_integer_cell"
 
 
@@ -188,51 +194,69 @@ def _load_map_arrays(directory: str, resolution_m: float):
     return blocked, sdf.astype(np.float32)
 
 
+def _load_intersection(sample: MazeSample):
+    """Read the per-point regions, refusing anything that is not the current scheme."""
+
+    path = sample.directory / "intersection.npz"
+    if not path.exists():
+        raise MazeSampleError(
+            f"{sample.sample_id}: intersection.npz is missing; run "
+            f"scripts/prepare_intersection_regions.py --overwrite on this dataset"
+        )
+    with np.load(path) as zz:
+        scheme = str(zz["scheme"]) if "scheme" in zz.files else ""
+        if scheme != INTERSECTION_SCHEME:
+            raise MazeSampleError(
+                f"{sample.sample_id}: intersection.npz scheme {scheme!r} is not "
+                f"{INTERSECTION_SCHEME!r}; rebuild it instead of loading stale regions"
+            )
+        frame = str(zz["coordinate_frame"]) if "coordinate_frame" in zz.files else ""
+        if frame != PHYSICAL_FRAME:
+            raise MazeSampleError(
+                f"{sample.sample_id}: intersection.npz frame {frame!r} is not "
+                f"{PHYSICAL_FRAME!r}; rebuild it"
+            )
+        return (
+            zz["region_A"].astype(np.float64),
+            zz["region_b"].astype(np.float64),
+            zz["region_n_planes"].astype(np.int64),
+            zz["region_center"].astype(np.float64),
+        )
+
+
 def sample_arrays(sample: MazeSample) -> Dict[str, np.ndarray]:
     """Convert one sample into padded numpy arrays ready for collation."""
 
     blocked, sdf = _load_map_arrays(str(sample.directory), sample.resolution_m)
 
-    # Point i is constrained to the intersection of the two station regions that share
-    # segment i, so the segment between consecutive points stays inside one convex
-    # region.  ``intersection.npz`` is produced by ``scripts/prepare_intersection_regions.py``;
-    # samples without it fall back to the single station region (the old conditioning).
-    intersection = sample.directory / "intersection.npz"
-    if intersection.exists():
-        zz = np.load(intersection)
-        region_a = zz["region_A"].astype(np.float64)
-        region_b = zz["region_b"].astype(np.float64)
-        region_n = zz["region_n_planes"].astype(np.int64)
-        centres = zz["region_center"].astype(np.float64)
-        inter_frame = str(zz["coordinate_frame"]) if "coordinate_frame" in zz else ""
-        if inter_frame and inter_frame != PHYSICAL_FRAME:
-            raise MazeSampleError(
-                f"{sample.sample_id}: intersection.npz frame {inter_frame!r} is not "
-                f"{PHYSICAL_FRAME!r}"
-            )
-        if not inter_frame:
-            # Every writer after the coordinate fix records the frame.  An unmarked
-            # intersection is therefore an old raster-frame file, even when the
-            # sample itself has already been regenerated with a physical marker.
-            height = int(sample.occupancy.shape[0])
-            region_a, region_b = image_halfspaces_to_physical(
-                region_a, region_b, sample.resolution_m, height
-            )
-            centres = image_to_physical_xy(centres, sample.resolution_m, height)
-        n, jmax = region_a.shape[0], region_a.shape[1]
-    else:
-        region_a, region_b, region_n = sample.region_A, sample.region_b, sample.region_n
-        n, jmax = region_a.shape[0], region_a.shape[1]
-        centres = sample.centres
-        if centres is None:
-            # fall back to the LP only for legacy samples that predate the stored centres
-            centres = chebyshev_centres(region_a, region_b, region_n)
+    # Point i is constrained to P_i, the intersection of the two station regions that
+    # share segment i, so segment i stays inside one convex region.  The file is built by
+    # scripts/prepare_intersection_regions.py; there is no fallback, because the single
+    # station region is the conditioning this layout replaces.
+    region_a, region_b, region_n, centres = _load_intersection(sample)
+    n, jmax = region_a.shape[0], region_a.shape[1]
+    if n != len(sample.trajectory):
+        raise MazeSampleError(
+            f"{sample.sample_id}: {n} intersection regions for "
+            f"{len(sample.trajectory)} trajectory points"
+        )
 
     normals = region_a.astype(np.float32)
-    distances = (region_b - np.einsum("njc,nc->nj", region_a, centres)).astype(np.float32)
+    offsets = region_b - np.einsum("njc,nc->nj", region_a, centres)
+    distances = offsets.astype(np.float32)
     mask = np.arange(jmax)[None, :] < region_n[:, None]
     if np.any(distances[mask] < MIN_PLANE_DISTANCE):
         raise MazeSampleError(f"{sample.sample_id}: a half-space has non-positive distance")
+
+    # Every GT point must lie strictly inside its own P_i, otherwise the corridor the
+    # model is conditioned on does not contain the trajectory it must reproduce.
+    slack = np.einsum("njc,nc->nj", region_a, sample.trajectory - centres) - offsets
+    worst = float(np.max(np.where(mask, slack, -np.inf)))
+    if worst > GT_INSIDE_TOLERANCE:
+        raise MazeSampleError(
+            f"{sample.sample_id}: GT violates its own intersection region by "
+            f"{worst:.3e} m; rebuild intersection.npz"
+        )
     distances = np.where(mask, distances, 1.0)
 
     return {
@@ -244,7 +268,12 @@ def sample_arrays(sample: MazeSample) -> Dict[str, np.ndarray]:
         "sample_mask": np.ones(n, dtype=bool),
         "occupancy": blocked.astype(np.float32)[None],
         "sdf": sdf[None],
-        "start_goal": sample.start_goal.astype(np.float32),
+        # Network input and final sampling both use the effective endpoints, i.e. the
+        # first and last GT points; the requested pair is kept for statistics only.
+        "start_goal": np.stack(
+            [sample.trajectory[0], sample.trajectory[-1]]
+        ).astype(np.float32),
+        "start_goal_requested": sample.start_goal.astype(np.float32),
         "resolution_m": np.float32(sample.resolution_m),
         "shape": np.asarray(blocked.shape, dtype=np.int32),
     }

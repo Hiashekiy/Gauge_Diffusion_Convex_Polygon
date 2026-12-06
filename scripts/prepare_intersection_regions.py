@@ -4,14 +4,16 @@
 The design is: point ``i`` is constrained to ``P_i``; the segment between points ``i`` and
 ``i + 1`` is then guaranteed to stay inside the station region ``R_i`` because both
 endpoints lie in ``R_i``.  Training data already satisfies this: the corridor QP pinned
-both endpoints of every segment to the same region, so ``P_0 = R_0``,
-``P_i = R_{i-1} ∩ R_i`` and ``P_{N-1} = R_{N-2} ∩ R_{N-1}`` (the last point is the end of
-segment ``N - 2`` and additionally carries its own final region).
+both endpoints of every segment to the same region, so P_0 = R_0, P_i = R_{i-1} intersect
+R_i and P_{N-1} = R_{N-2}.  The last point closes segment N - 2 and is not additionally
+constrained by the final station region, which would shrink or empty its region depending
+on where the goal sits inside that station.
 
-Writes ``intersection.npz`` next to ``polytopes.npz`` with ``region_A``, ``region_b``,
-``region_n_planes``, ``region_center`` and an explicit ``coordinate_frame``.  Samples
-whose GT violates its corridor by more than ``--tolerance`` are rejected (and any stale
-``intersection.npz`` is removed) instead of being written.
+Writes intersection.npz next to polytopes.npz with region_A, region_b, region_n_planes,
+region_center, a scheme marker and an explicit coordinate_frame.  A sample is rejected,
+and any stale intersection.npz removed, when its GT leaves its own corridor by more than
+--tolerance, when a region is degenerate, or when the inscribed radius of a region falls
+below --min-inradius.
 """
 
 from __future__ import annotations
@@ -26,10 +28,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from gauge_trajectory_diffusion.data.maze_samples import (  # noqa: E402
+    INTERSECTION_SCHEME,
     PHYSICAL_FRAME,
     chebyshev_centres,
     load_sample,
 )
+
+
+class RegionRejected(ValueError):
+    """A sample whose rebuilt regions cannot represent its own trajectory."""
 
 
 def region_parts(i: int, n_points: int) -> list:
@@ -37,13 +44,14 @@ def region_parts(i: int, n_points: int) -> list:
     if i == 0:
         return [0]
     if i == n_points - 1:
-        # Segment N-2 pins both of its endpoints to R_{N-2}; the final point is also
-        # constrained by its own region, so dropping one of the two would widen it.
-        return [n_points - 2, n_points - 1]
+        # The last point closes segment N-2, so R_{N-2} already contains it.  Adding the
+        # final station region would intersect the corridor with a region the QP never
+        # constrained this point to.
+        return [n_points - 2]
     return [i - 1, i]
 
 
-def build(sample_dir: Path) -> dict:
+def build(sample_dir: Path, tolerance: float = 1e-3, min_inradius: float = 0.01) -> dict:
     # Load through the dataset adapter so legacy y-down samples are converted before
     # the intersection is built.  The station regions in ``sample.npz`` are exactly the
     # per-point polytopes the QP used.
@@ -69,18 +77,51 @@ def build(sample_dir: Path) -> dict:
         out_b[i, : len(bi)] = bi
         out_n[i] = len(bi)
 
+    if np.any(out_n < 3):
+        raise RegionRejected(f"{sample.sample_id}: a region has fewer than three planes")
+
     mask = np.arange(max_planes)[None, :] < out_n[:, None]
     centres = chebyshev_centres(out_A, out_b, out_n)
+    offsets = out_b - np.einsum("njc,nc->nj", out_A, centres)
+    inradius = float(np.min(np.where(mask, offsets, np.inf)))
+    if inradius < min_inradius:
+        raise RegionRejected(
+            f"{sample.sample_id}: inscribed radius {inradius:.3e} m is below "
+            f"{min_inradius:.3e} m"
+        )
+
     traj = sample.trajectory
     slack = np.einsum("njc,nc->nj", np.where(mask[..., None], out_A, 0.0), traj) - out_b
     worst = float(np.max(np.where(mask, slack, -np.inf)))
+    if worst > tolerance:
+        raise RegionRejected(
+            f"{sample.sample_id}: GT violates its own corridor by {worst:.3e} m"
+        )
+
+    # Segment i lies in station region R_i, so both of its endpoints must be inside it;
+    # otherwise the QP and the rebuilt regions disagree about the corridor.
+    station = np.arange(P)[None, :] < n[:, None]
+    here = np.where(station, np.einsum("njc,nc->nj", A, traj) - b, -np.inf)
+    nxt = np.where(
+        station,
+        np.einsum("njc,nc->nj", A, np.roll(traj, -1, axis=0)) - b,
+        -np.inf,
+    )
+    shared = float(np.max(np.maximum(here[:-1], nxt[:-1])))
+    if shared > tolerance:
+        raise RegionRejected(
+            f"{sample.sample_id}: adjacent points leave their shared corridor by "
+            f"{shared:.3e} m"
+        )
     return {
         "region_A": out_A.astype(np.float32),
         "region_b": out_b.astype(np.float32),
         "region_n_planes": out_n,
         "region_center": centres.astype(np.float32),
         "gt_max_violation": np.float32(worst),
+        "inscribed_radius": np.float32(inradius),
         "coordinate_frame": np.array(PHYSICAL_FRAME),
+        "scheme": np.array(INTERSECTION_SCHEME),
     }
 
 
@@ -92,6 +133,10 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--tolerance", type=float, default=1e-3,
         help="maximum GT half-space violation in metres; larger samples are rejected",
+    )
+    parser.add_argument(
+        "--min-inradius", type=float, default=0.01,
+        help="reject a sample whose smallest region has a smaller inscribed radius (m)",
     )
     parser.add_argument(
         "--overwrite", action="store_true",
@@ -122,27 +167,20 @@ def main(argv=None) -> int:
         if (d / "intersection.npz").exists() and not args.overwrite:
             continue
         try:
-            arrays = build(d)
+            arrays = build(d, tolerance=args.tolerance, min_inradius=args.min_inradius)
+        except RegionRejected as exc:
+            rejected += 1
+            # A rejected rebuild must not leave the previous file behind: the loader
+            # refuses an unmarked file, but a stale marked one would still load.
+            (d / "intersection.npz").unlink(missing_ok=True)
+            print(f"  {d.name}: rejected ({exc})", flush=True)
+            continue
         except Exception as exc:  # noqa: BLE001
             bad += 1
-            # A failed rebuild must not leave the previous file behind: the loader
-            # cannot tell a stale intersection from a freshly built one.
             (d / "intersection.npz").unlink(missing_ok=True)
             print(f"  {d.name}: failed ({exc})", flush=True)
             continue
-        violation = float(arrays["gt_max_violation"])
-        worst_all = max(worst_all, violation)
-        if violation > args.tolerance:
-            rejected += 1
-            # Do not leave a stale file from a previous run behind: the loader would
-            # happily keep using its unmarked legacy arrays after this sample failed.
-            (d / "intersection.npz").unlink(missing_ok=True)
-            print(
-                f"  {d.name}: rejected, GT violates its corridor by {violation:.3e} m "
-                f"(tolerance {args.tolerance:.1e})",
-                flush=True,
-            )
-            continue
+        worst_all = max(worst_all, float(arrays["gt_max_violation"]))
         np.savez_compressed(d / "intersection.npz", **arrays)
         if (k + 1) % 100 == 0:
             print(f"  {k + 1}/{len(dirs)}", flush=True)
