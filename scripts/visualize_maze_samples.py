@@ -77,12 +77,16 @@ def render(sample_data, trajectory, polys, out_path: Path, stride: int = 8) -> d
     z = np.load(sample_data.directory / "intersection.npz")
     A, b = np.asarray(z["region_A"], float), np.asarray(z["region_b"], float)
     n_planes = np.asarray(z["region_n_planes"], int)
+    zs = np.load(sample_data.directory / "polytopes.npz")
+    sA, sb = np.asarray(zs["region_A"], float), np.asarray(zs["region_b"], float)
+    sn = np.asarray(zs["region_n_planes"], int)
 
     with torch.no_grad():
         g_gt = gauge_values(torch.as_tensor(gt, dtype=torch.float32)[None], polys).numpy()[0]
         g_pred = gauge_values(torch.as_tensor(trajectory, dtype=torch.float32)[None], polys).numpy()[0]
 
     vertices = [region_vertices(A[i, :int(n_planes[i])], b[i, :int(n_planes[i])]) for i in range(len(A))]
+    station_vertices = [region_vertices(sA[i, :int(sn[i])], sb[i, :int(sn[i])]) for i in range(len(sA))]
     gt_px, pred_px = to_pixel(gt, resolution), to_pixel(trajectory, resolution)
 
     fig = plt.figure(figsize=(17.5, 6.4))
@@ -92,14 +96,12 @@ def render(sample_data, trajectory, polys, out_path: Path, stride: int = 8) -> d
     ax = fig.add_subplot(gs[0, 0])
     ax.imshow(occ, cmap="Greys", vmin=-0.25, vmax=1.0, extent=(-0.5, w - 0.5, h - 0.5, -0.5),
               interpolation="nearest")
-    cmap = plt.get_cmap("autumn")
-    drawn = list(range(0, len(A), stride))
-    for k, i in enumerate(drawn):
-        if len(vertices[i]) < 3:
+    drawn = list(range(0, len(sA), 4))
+    for i in drawn:
+        if len(station_vertices[i]) < 3:
             continue
-        colour = cmap(k / max(1, len(drawn) - 1))
-        ax.add_patch(MplPolygon(to_pixel(vertices[i], resolution), closed=True, facecolor=colour,
-                                edgecolor=colour, alpha=0.16, lw=1.0, zorder=3))
+        ax.add_patch(MplPolygon(to_pixel(station_vertices[i], resolution), closed=True,
+                                facecolor="#2f6fb0", edgecolor="#2f6fb0", alpha=0.10, lw=0.6, zorder=3))
     ax.plot(gt_px[:, 0], gt_px[:, 1], color="#1f77b4", lw=2.4, label="ground truth", zorder=5)
     ax.plot(pred_px[:, 0], pred_px[:, 1], color="#d62728", lw=2.4, label="generated", zorder=6)
     ax.scatter(*pred_px[0], marker="o", s=80, color="#d62728", edgecolor="white", zorder=7)
@@ -108,7 +110,8 @@ def render(sample_data, trajectory, polys, out_path: Path, stride: int = 8) -> d
     ax.set_ylim(h - 0.5, -0.5)
     ax.set_xticks([])
     ax.set_yticks([])
-    ax.set_title(f"{sample_data.sample_id}\n{len(drawn)} of {len(A)} regions drawn", fontsize=9)
+    ax.set_title(f"{sample_data.sample_id}\nstation regions $R_i$ light blue, every 4th of {len(sA)}",
+                 fontsize=9)
     ax.legend(loc="upper right", fontsize=8, framealpha=0.85)
 
     # -- zoom on the tightest point -------------------------------------
