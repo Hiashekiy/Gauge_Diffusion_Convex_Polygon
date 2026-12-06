@@ -19,6 +19,7 @@ from ellipsenet.data.sdf import signed_distance_m  # noqa: E402
 from gauge_polygon_star.diffusion.gaussian_diffusion import GaussianDiffusion  # noqa: E402
 from gauge_polygon_star.models.normalization import CoordScaler  # noqa: E402
 from gauge_trajectory_diffusion.data.batch import TrajectoryBatch  # noqa: E402
+from gauge_trajectory_diffusion.utils.coordinate_transform import MapGeometry
 from gauge_trajectory_diffusion.data.c32_scale import (  # noqa: E402
     PAD_CELLS,
     TARGET_CELLS,
@@ -42,6 +43,23 @@ from gauge_trajectory_diffusion.geometry.pointwise_gauge import (  # noqa: E402
 from gauge_trajectory_diffusion.models.model import MapConditionedTrajectoryModel  # noqa: E402
 from maze_pilot.validate import segment_collisions  # noqa: E402
 
+
+def colliding_segments(blocked: np.ndarray, points: np.ndarray, geom) -> int:
+    """Segments that touch a blocked cell, in the model's y-up map frame."""
+    res = float(geom.resolution)
+    bad = 0
+    for i in range(points.shape[0] - 1):
+        p0, p1 = points[i].astype(float), points[i + 1].astype(float)
+        steps = max(2, int(np.linalg.norm(p1 - p0) / (0.25 * res)) + 2)
+        t = np.linspace(0.0, 1.0, steps)[:, None]
+        q = p0 * (1.0 - t) + p1 * t
+        rows = np.floor(geom.height - (q[:, 1] - geom.origin_y) / res - 0.5).astype(int)
+        cols = np.floor((q[:, 0] - geom.origin_x) / res - 0.5).astype(int)
+        ok = (rows >= 0) & (rows < geom.height) & (cols >= 0) & (cols < geom.width)
+        if (~ok).any() or bool(blocked[rows[ok], cols[ok]].any()):
+            bad += 1
+    return bad
+
 import matplotlib  # noqa: E402
 
 matplotlib.use("Agg")
@@ -51,8 +69,13 @@ import matplotlib.pyplot as plt  # noqa: E402
 _ADAPTER = None
 
 
-def pse_pointwise(blocked, path_m, resolution, margin=0.02):
-    """PSENet ellipses -> package polytopes -> per-point intersections (training scheme)."""
+def pse_pointwise(blocked, path_m, resolution, margin=0.02, geom=None):
+    """PSENet ellipses -> package polytopes -> per-point intersections (training scheme).
+
+    ``ellipsenet`` works in image coordinates: metric ``y`` grows with the row index and
+    cell ``(0, 0)`` owns ``[0, res)^2``.  Our map frame is the opposite way round, so the
+    occupancy is flipped and the result is shifted back by ``(origin + res / 2)``.
+    """
     global _ADAPTER
     from maze_pilot.pse_adapter import PSEAdapter
     from maze_pilot.regions import build_regions
@@ -60,8 +83,12 @@ def pse_pointwise(blocked, path_m, resolution, margin=0.02):
 
     if _ADAPTER is None:
         _ADAPTER = PSEAdapter(resolution_m=resolution, device="cpu")
-    chain = _ADAPTER.infer(blocked, path_m)
-    regions = build_regions(chain, blocked, resolution, region_margin_m=margin)
+    if geom is None:
+        geom = MapGeometry(blocked.shape[0], blocked.shape[1], resolution)
+    package_map = np.ascontiguousarray(np.asarray(blocked, dtype=bool)[::-1])
+    shift = np.array([geom.origin_x + 0.5 * resolution, geom.origin_y + 0.5 * resolution])
+    chain = _ADAPTER.infer(package_map, np.asarray(path_m, dtype=float) - shift)
+    regions = build_regions(chain, package_map, resolution, region_margin_m=margin)
     a_all, b_all, n = regions.A, regions.b, regions.n_planes
     count = a_all.shape[0]
     jmax = max(2 * int(n.max()), 4)
@@ -74,12 +101,35 @@ def pse_pointwise(blocked, path_m, resolution, margin=0.02):
         bb = np.concatenate([b_all[k, : n[k]] for k in parts])
         m = min(len(bb), jmax)
         out_a[0, i, :m] = aa[:m]
-        out_b[0, i, :m] = bb[:m]
+        out_b[0, i, :m] = bb[:m] + aa[:m] @ shift
         out_m[0, i, :m] = True
     centres = chebyshev_centres(out_a[0], out_b[0], out_m[0].sum(axis=1))
     distances = out_b - np.einsum("npc,nc->np", out_a[0], centres)
     distances = np.maximum(distances, 1e-3) * np.where(out_m, 1.0, 0.0)
     return centres[None], out_a, distances, out_m
+
+
+def blocked_cells_in_regions(blocked: np.ndarray, polys, geom) -> int:
+    """Blocked cell centres that fall inside any region (model frame)."""
+    res = float(geom.resolution)
+    centres = polys.centers[0].numpy()
+    normals = polys.normals[0].numpy()
+    distances = polys.distances[0].numpy()
+    mask = polys.mask[0].numpy()
+    rows, cols = np.nonzero(blocked)
+    x = geom.origin_x + (cols + 0.5) * res
+    y = geom.origin_y + (geom.height - rows - 0.5) * res
+    pts = np.stack([x, y], axis=1)
+    count = 0
+    for i in range(centres.shape[0]):
+        ok = mask[i]
+        if ok.sum() < 3:
+            continue
+        a = normals[i][ok]
+        b = distances[i][ok] + a @ centres[i]
+        inside = (pts @ a.T <= b + 1e-9).all(axis=1)
+        count += int(inside.sum())
+    return count
 
 
 def build(ckpt: Path, device: torch.device):
@@ -113,10 +163,11 @@ def build_batch(data, index: int, device: torch.device, resolution: float = 0.4,
     curve = normalised_to_metres(data.curve[index])
     start_goal = normalised_to_metres(data.conditions[index])
     if regions == "pse":
-        centres, normals, distances, mask = pse_pointwise(occ > 0.5, path, resolution)
+        centres, normals, distances, mask = pse_pointwise(occ > 0.5, path, resolution, geom=geom)
     elif regions == "pse_native":
         native = data.occupancy[index] > 0.5
-        centres, normals, distances, mask = pse_pointwise(native, path, 0.625)
+        native_geom = MapGeometry(native.shape[0], native.shape[1], 0.625)
+        centres, normals, distances, mask = pse_pointwise(native, path, 0.625, geom=native_geom)
     elif regions == "ray":
         centres, normals, distances, mask = regions_from_path(path, occ, resolution)
     else:
@@ -153,11 +204,11 @@ def cpu_polys(polys):
     )
 
 
-def metrics(pred, ref, occ, polys, start_goal, resolution: float = 0.4):
+def metrics(pred, ref, occ, polys, start_goal, resolution: float = 0.4, geom=None):
     disp = np.linalg.norm(pred - ref, axis=1)
     with torch.no_grad():
         g = gauge_values(torch.as_tensor(pred, dtype=torch.float32)[None], polys).numpy()[0]
-    _, bad = segment_collisions(occ > 0.5, pred, resolution)
+    bad = colliding_segments(occ > 0.5, pred, geom) if geom is not None else 0
     return {
         "rmse_m": float(np.sqrt(np.mean(disp ** 2))),
         "mean_error_m": float(disp.mean()),
@@ -331,9 +382,10 @@ def main() -> int:
         with torch.no_grad():
             g = gauge_values(torch.as_tensor(pred, dtype=torch.float32)[None], cpu).numpy()[0]
         occ, geom_used = build_map(data.occupancy[index], args.resolution)
-        m = metrics(pred, path, occ, cpu, start_goal, args.resolution)
+        m = metrics(pred, path, occ, cpu, start_goal, args.resolution, geom=geom_used)
         with torch.no_grad():
             g_ref = gauge_values(torch.as_tensor(path, dtype=torch.float32)[None], cpu).numpy()[0]
+        m["region_blocked_cells"] = blocked_cells_in_regions(occ > 0.5, cpu, geom_used)
         m["reference_gauge_max"] = float(g_ref.max())
         m["reference_gauge_mean"] = float(g_ref.mean())
         RES[0] = args.resolution
