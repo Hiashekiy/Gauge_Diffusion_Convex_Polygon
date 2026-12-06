@@ -24,7 +24,7 @@ from ..geometry.corridor_constraints import (
     broadcast_polygon,
     build_pointwise_polygons,
 )
-from ..geometry.pointwise_gauge import PointwisePolygons, forward, gauge_values
+from ..geometry.pointwise_gauge import PointwisePolygons, forward, gauge_values, inverse
 from ..utils.coordinate_transform import MapGeometry
 
 DEFAULT_STEPS = 50
@@ -165,6 +165,95 @@ def sample(
         trajectory = restore_start_goal(raw, batch.start_goal, polys)
     return SampleResult(
         trajectory=trajectory, q0=q0, raw_trajectory=raw, polygons=polys, steps=int(steps)
+    )
+
+
+def sample_time_varying(
+    model,
+    process,
+    batch,
+    polygons: PointwisePolygons,
+    *,
+    steps: int = DEFAULT_STEPS,
+    generator: torch.Generator | None = None,
+    restore_endpoints: bool = True,
+) -> SampleResult:
+    """DDIM whose decode *and* clean target live in the frame of the current step.
+
+    At every step the estimate is decoded with ``F_{P, lambda_t}`` (time-varying output),
+    then re-encoded with ``F_{P, lambda_t'}^-1`` for the next step.  At ``t = 0`` the
+    frame is the static one, so the final trajectory is the same object the caller gets
+    from :func:`sample`.
+    """
+    if polygons.batch not in (1, batch.batch):
+        raise SamplingError(f"polygon batch must be 1 or {batch.batch}, got {polygons.batch}")
+    if polygons.points != batch.num_points:
+        raise SamplingError(
+            f"polygons have {polygons.points} points but the batch has {batch.num_points}"
+        )
+    polys = polygons.expand(batch.batch)
+    device, dtype = batch.trajectory_gt.device, batch.trajectory_gt.dtype
+    if polys.centers.device != device or polys.centers.dtype != dtype:
+        polys = polys.to(device=device, dtype=dtype)
+    mask = batch.sample_mask.to(device)
+    occupancy = batch.map_occ.to(device)
+    sdf = batch.map_sdf.to(device)
+    start_goal = batch.start_goal.to(device)
+    diffusion = process.diffusion
+    b, n = batch.batch, batch.num_points
+
+    if generator is not None and generator.device.type != torch.device(device).type:
+        seed = int(torch.randint(0, 2 ** 31 - 1, (1,), generator=generator))
+        generator = torch.Generator(device=torch.device(device).type).manual_seed(seed)
+
+    q = torch.randn(b, n, 2, generator=generator, device=device, dtype=dtype)
+    seq = torch.linspace(0, diffusion.num_timesteps - 1, int(steps) + 1).round().long().flip(0)
+    abar = diffusion.alphas_cumprod.to(device=device, dtype=dtype)
+    rewrap_failures = 0
+    final = None
+    last_q0 = None
+
+    for i in range(len(seq) - 1):
+        t = seq[i].expand(b).to(device)
+        t_next = seq[i + 1].to(device)
+        u_t, x_t, lam, progress = process.denoise_input(q, t, polys)
+        eps_hat = model(
+            u_t, x_t, t, progress, occupancy, sdf, start_goal, batch.map_meta, mask,
+        )
+        a_t = abar[int(t[0])].view(1, 1, 1)
+        q0_hat = (q - (1.0 - a_t).sqrt() * eps_hat) / a_t.sqrt()
+        z0_hat = process.unstandardise(q0_hat)
+        x0_hat = forward(z0_hat, polys, lam)
+        final = x0_hat
+        last_q0 = q0_hat
+        if int(t_next) <= 0:
+            # The last frame is the static one: re-decode q_0 rather than keeping the
+            # estimate decoded at lambda_t, which may still sit outside the polygons.
+            final = forward(z0_hat, polys, lam=1.0)
+            break
+        lam_next, _ = process.lambda_and_progress(t_next.expand(b))
+        try:
+            z_next = inverse(x0_hat, polys, lam=lam_next.to(dtype).reshape(-1))
+        except Exception:  # the estimate can leave the next frame; keep the previous one
+            rewrap_failures += 1
+            z_next = z0_hat
+        q0_next = process.standardise(z_next)
+        a_next = abar[int(t_next)].view(1, 1, 1)
+        q = a_next.sqrt() * q0_next + (1.0 - a_next).sqrt() * eps_hat
+
+    if final is None:
+        raise SamplingError("sampling produced no step")
+    if rewrap_failures:
+        print(f"[sample_time_varying] {rewrap_failures} re-warp fallbacks")
+    trajectory = final
+    if restore_endpoints:
+        trajectory = restore_start_goal(final, batch.start_goal, polys)
+    return SampleResult(
+        trajectory=trajectory,
+        q0=last_q0,
+        raw_trajectory=final,
+        polygons=polys,
+        steps=int(steps),
     )
 
 

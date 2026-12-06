@@ -27,7 +27,11 @@ from gauge_trajectory_diffusion.data.maze_samples import (  # noqa: E402
 )
 from gauge_trajectory_diffusion.diffusion.gauge_schedule import build_schedule  # noqa: E402
 from gauge_trajectory_diffusion.diffusion.process import LossConfig, TrajectoryDiffusionProcess  # noqa: E402
-from gauge_trajectory_diffusion.diffusion.sample import SamplingError, sample  # noqa: E402
+from gauge_trajectory_diffusion.diffusion.sample import (  # noqa: E402
+    SamplingError,
+    sample,
+    sample_time_varying,
+)
 from gauge_trajectory_diffusion.diffusion.scalers import TrajectoryScalers  # noqa: E402
 from gauge_trajectory_diffusion.geometry.pointwise_gauge import gauge_values  # noqa: E402
 from gauge_trajectory_diffusion.models.model import MapConditionedTrajectoryModel  # noqa: E402
@@ -40,7 +44,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 
-def build_process(state: dict) -> TrajectoryDiffusionProcess:
+def build_process(state: dict, target_mode: str = "static") -> TrajectoryDiffusionProcess:
     scalers = state["scalers"]
     diffusion = GaussianDiffusion(num_timesteps=int(state["diffusion"]["num_timesteps"]),
                                   schedule=str(state["diffusion"]["schedule"]),
@@ -51,7 +55,9 @@ def build_process(state: dict) -> TrajectoryDiffusionProcess:
                          np.asarray(scalers["latent"]["std"], np.float32))
     gauge = CoordScaler(np.asarray(scalers["gauge_input"]["mean"], np.float32),
                         np.asarray(scalers["gauge_input"]["std"], np.float32))
-    return TrajectoryDiffusionProcess(diffusion, schedule, latent, gauge, LossConfig())
+    return TrajectoryDiffusionProcess(
+        diffusion, schedule, latent, gauge, LossConfig(target_mode=target_mode)
+    )
 
 
 def metrics(trajectory: np.ndarray, gt: np.ndarray, occupancy: np.ndarray, polys, resolution: float,
@@ -123,6 +129,7 @@ def main(argv=None) -> int:
     parser.add_argument("--n", type=int, default=32)
     parser.add_argument("--ddim-steps", type=int, default=50)
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--target-mode", default="static", choices=("static", "time_varying"))
     parser.add_argument("--out", default=str(ROOT / "outputs" / "trajectory_training" / "eval"))
     args = parser.parse_args(argv)
 
@@ -134,7 +141,7 @@ def main(argv=None) -> int:
     model = MapConditionedTrajectoryModel(**model_kwargs)
     model.load_state_dict(state["model"])
     model.eval()
-    process = build_process(state)
+    process = build_process(state, target_mode=args.target_mode)
 
     dirs = scan_samples(Path(args.data))
     if getattr(args, "sizes", ""):
@@ -156,14 +163,17 @@ def main(argv=None) -> int:
         batch = collate_maze_samples([sample_arrays(sample_data)])
         generator = torch.Generator(device="cpu").manual_seed(args.seed)
         restored = True
+        sampler = (lambda **kw: sample_time_varying(
+            model, process, batch, batch.polys(), steps=args.ddim_steps,
+            generator=generator, **kw)) if args.target_mode == "time_varying" else (
+            lambda **kw: sample(model, process, batch, batch.polys(), steps=args.ddim_steps,
+                                eta=0.0, generator=generator, **kw))
         try:
-            result = sample(model, process, batch, batch.polys(), steps=args.ddim_steps,
-                            eta=0.0, generator=generator)
+            result = sampler()
         except SamplingError as exc:
             restored = False
             print(f"  endpoint restore failed ({exc}); sampling without endpoint restore", flush=True)
-            result = sample(model, process, batch, batch.polys(), steps=args.ddim_steps,
-                            eta=0.0, generator=generator, restore_endpoints=False)
+            result = sampler(restore_endpoints=False)
         trajectory = result.trajectory[0].detach().cpu().numpy()
         row = {"sample": directory.name, "map": sample_data.map_id, "endpoint_restored": restored}
         row.update(metrics(trajectory, sample_data.trajectory, sample_data.occupancy,

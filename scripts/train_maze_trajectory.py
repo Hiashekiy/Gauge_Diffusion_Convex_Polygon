@@ -77,6 +77,7 @@ def parse_args(argv=None):
                         help="accept a tiny validation split (smoke runs only)")
     parser.add_argument("--smooth-weight", type=float, default=10.0,
                         help="weight of the trajectory second-difference penalty")
+    parser.add_argument("--target-mode", default="static", choices=("static", "time_varying"))
     parser.add_argument("--sizes", default="", help="keep only these map resolutions, e.g. 128 or 128,256")
     parser.add_argument("--resume", default=None)
     return parser.parse_args(argv)
@@ -170,6 +171,9 @@ def build_process(cfg, args, diffusion, latent_scaler, gauge_scaler, schedule) -
             smoothness_weight=float(
                 getattr(args, "smooth_weight", None) or loss_cfg.get("smoothness_weight", 0.0)
             ),
+            target_mode=str(
+                getattr(args, "target_mode", None) or loss_cfg.get("target_mode", "static")
+            ),
         ),
     )
 
@@ -180,10 +184,18 @@ def decode_metrics(model, process, batch, steps: int, generator) -> dict:
 
     from maze_pilot.validate import segment_collisions
 
-    result = ddim_sample_trajectory(
-        model, process, batch, batch.polys(), steps=steps, eta=0.0,
-        generator=generator, restore_endpoints=False,
-    )
+    if process.losses.target_mode == "time_varying":
+        from gauge_trajectory_diffusion.diffusion.sample import sample_time_varying
+
+        result = sample_time_varying(
+            model, process, batch, batch.polys(), steps=steps,
+            generator=generator, restore_endpoints=False,
+        )
+    else:
+        result = ddim_sample_trajectory(
+            model, process, batch, batch.polys(), steps=steps, eta=0.0,
+            generator=generator, restore_endpoints=False,
+        )
     traj = result.trajectory
     gt = batch.trajectory_gt
     mask = batch.sample_mask

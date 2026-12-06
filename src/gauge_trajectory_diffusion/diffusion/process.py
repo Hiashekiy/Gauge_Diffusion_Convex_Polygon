@@ -38,6 +38,7 @@ class LossConfig:
     snr_weighting: bool = True
     snr_reference: float = 1.0
     safe_clearance: float = 0.1
+    target_mode: str = "static"
     map_samples_per_segment: int = DEFAULT_SAMPLES_PER_SEGMENT
     huber_delta: float = 1.0
     smoothness_weight: float = 0.0
@@ -56,6 +57,7 @@ class LossConfig:
                 block.get("map_samples_per_segment", DEFAULT_SAMPLES_PER_SEGMENT)
             ),
             huber_delta=float(block.get("huber_delta", 1.0)),
+            target_mode=str(block.get("target_mode", "static")),
             smoothness_weight=float(block.get("smoothness_weight", 0.0)),
         )
 
@@ -67,16 +69,21 @@ class LossConfig:
             raise ProcessError(f"snr_reference must be > 0, got {self.snr_reference}")
         if self.safe_clearance < 0.0:
             raise ProcessError(f"safe_clearance must be >= 0, got {self.safe_clearance}")
+        if self.target_mode not in ("static", "time_varying"):
+            raise ProcessError(f"target_mode must be 'static' or 'time_varying', got {self.target_mode!r}")
         if self.map_samples_per_segment < 0:
             raise ProcessError("map_samples_per_segment must be >= 0")
 
 
 def _second_difference_loss(x: torch.Tensor, mask: torch.Tensor | None,
-                            weight: torch.Tensor | None = None) -> torch.Tensor:
-    """Mean squared second difference of the decoded trajectory, in metres squared.
+                            weight: torch.Tensor | None = None,
+                            delta: float = 1.0) -> torch.Tensor:
+    """Mean Huber curvature of the decoded trajectory, in metres.
 
     Penalising the discrete curvature suppresses the boundary-hugging zigzags that
-    per-point half-space conditioning alone allows.
+    per-point half-space conditioning alone allows.  The Huber cap matters in the
+    time-varying frame: there the clean estimate is only defined up to
+    ``1/sqrt(abar_t)``, so a raw squared curvature at high noise would explode.
     """
 
     if x.shape[1] < 3:
@@ -87,7 +94,8 @@ def _second_difference_loss(x: torch.Tensor, mask: torch.Tensor | None,
         if mask is not None
         else torch.ones(second.shape[:2], dtype=torch.bool, device=x.device)
     )
-    values = (second * second).sum(dim=-1)
+    norm = torch.sqrt((second * second).sum(dim=-1) + 1e-12)
+    values = torch.where(norm < delta, 0.5 * norm * norm, delta * (norm - 0.5 * delta))
     if weight is not None:
         w = weight[:, None] if weight.dim() == 1 else weight
         values = values * w
@@ -221,9 +229,16 @@ class TrajectoryDiffusionProcess:
         mask = batch.sample_mask
         b, n = batch.batch, batch.num_points
 
-        z0 = self.encode_target(batch)
+        z0_static = self.encode_target(batch)
+        t, eps = self.draw_noise(b, n, z0_static, generator)
+        tv_target = self.losses.target_mode == "time_varying"
+        if tv_target:
+            # The clean target lives in the frame of the current step: F_{P, lambda_t}^{-1}.
+            lam_target, _ = self.lambda_and_progress(t)
+            z0 = inverse(batch.trajectory_gt, polys, lam=lam_target.to(z0_static.dtype).reshape(-1))
+        else:
+            z0 = z0_static
         q0 = self.standardise(z0)
-        t, eps = self.draw_noise(b, n, q0, generator)
         q_t = self.diffusion.q_sample(q0, t, eps)
 
         u_t, x_t, lam, progress = self.denoise_input(q_t, t, polys)
@@ -242,13 +257,19 @@ class TrajectoryDiffusionProcess:
         loss_eps = epsilon_mse(eps_hat, eps, mask)
         q0_hat = predict_q0(self.diffusion, q_t, t, eps_hat)
         z0_hat = self.unstandardise(q0_hat)
+        # Every step is supervised in real space, decoded through the frame that
+        # produced it: the time-varying frame when the target is time varying, the
+        # static frame otherwise.  SNR weighting plus the Huber caps keep the
+        # 1/sqrt(abar_t) amplification at high noise from dominating the sum.
+        x_at_t = forward(z0_hat, polys, lam) if tv_target else forward(z0_hat, polys, lam=1.0)
         x_static = forward(z0_hat, polys, lam=1.0)
-        x_at_t = forward(z0_hat, polys, lam)
         weight = self.snr_weight(t) if self.losses.snr_weighting else None
         loss_gt = trajectory_huber(
-            x_static, batch.trajectory_gt, mask, weight=weight, delta=self.losses.huber_delta
+            x_at_t, batch.trajectory_gt, mask, weight=weight, delta=self.losses.huber_delta
         )
-        loss_smooth = _second_difference_loss(x_static, mask, weight)
+        loss_smooth = _second_difference_loss(
+            x_at_t, mask, weight, delta=self.losses.huber_delta
+        )
         loss_map = map_collision_loss(
             x_at_t,
             batch.map_sdf,
@@ -271,6 +292,7 @@ class TrajectoryDiffusionProcess:
             "loss_map": loss_map,
             "loss_smooth": loss_smooth,
             "snr_weight": float(weight.mean()) if weight is not None else 1.0,
+            "target_mode": self.losses.target_mode,
             "lambda_t": float(lam.mean()),
             "t_mean": float(t.to(torch.float32).mean()),
         }
