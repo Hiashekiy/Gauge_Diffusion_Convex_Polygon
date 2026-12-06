@@ -23,6 +23,15 @@ class TrainingError(ValueError):
     """Raised when the trainer cannot be built from the given settings."""
 
 
+class GradientNotFinite(ArithmeticError):
+    """Raised when a backward pass produced a non-finite gradient.
+
+    clip_grad_norm_ turns a NaN gradient into NaN weights, so one bad batch would make
+    every later loss meaningless while the run keeps logging.  The step is discarded
+    instead, and the offending parameters are named.
+    """
+
+
 @dataclass
 class TrainingConfig:
     lr: float = 1e-4
@@ -95,6 +104,44 @@ class TrajectoryTrainer:
         return {k: (float(v.detach()) if torch.is_tensor(v) else v)
                 for k, v in out.items()}
 
+    TERM_KEYS = ("loss_epsilon", "loss_gt", "loss_map", "loss_smooth")
+
+    def _term_gradients(self, terms: dict) -> str:
+        """Per-term gradient state, so a bad step names the loss that caused it."""
+
+        params = [p for p in self.model.parameters() if p.requires_grad]
+        parts = []
+        for key in self.TERM_KEYS:
+            term = terms.get(key)
+            if not torch.is_tensor(term) or not term.requires_grad:
+                continue
+            grads = torch.autograd.grad(
+                term, params, retain_graph=True, allow_unused=True
+            )
+            kept = [g for g in grads if g is not None]
+            if not kept:
+                parts.append(f"{key}: no gradient")
+                continue
+            flat = torch.cat([g.reshape(-1) for g in kept])
+            parts.append(
+                f"{key}: finite={bool(torch.isfinite(flat).all())} "
+                f"max={float(flat.abs().max()):.3g}"
+            )
+        return ", ".join(parts) if parts else "no term tensors were returned"
+
+    def check_gradients(self) -> None:
+        """Raise GradientNotFinite naming every parameter with a bad gradient."""
+        bad = [
+            name
+            for name, param in self.model.named_parameters()
+            if param.grad is not None and not torch.isfinite(param.grad).all()
+        ]
+        if bad:
+            raise GradientNotFinite(
+                "non-finite gradient in " + ", ".join(bad)
+                + "; the update was discarded instead of writing NaN into every weight"
+            )
+
     def train_step(self, batch) -> dict:
         """One optimisation step.
 
@@ -105,7 +152,17 @@ class TrajectoryTrainer:
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
         out = self.loss(batch)
-        out["loss"].backward()
+        # retain_graph keeps the term tensors differentiable just long enough to name the
+        # term responsible if a gradient turns out to be non-finite.
+        out["loss"].backward(retain_graph=True)
+        try:
+            self.check_gradients()
+        except GradientNotFinite as exc:
+            report = self._term_gradients(out)
+            self.optimizer.zero_grad(set_to_none=True)
+            raise GradientNotFinite(
+                f"{exc}; per-term gradient state: {report}"
+            ) from None
         norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
         self.optimizer.step()
         self.steps += 1

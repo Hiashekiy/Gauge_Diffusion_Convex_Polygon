@@ -44,6 +44,7 @@ from gauge_trajectory_diffusion.data.maze_samples import (  # noqa: E402
 from gauge_trajectory_diffusion.diffusion.gauge_schedule import build_schedule  # noqa: E402
 from gauge_trajectory_diffusion.diffusion.process import (  # noqa: E402
     LossConfig,
+    LossNotFinite,
     TrajectoryDiffusionProcess,
 )
 from gauge_trajectory_diffusion.diffusion.sample import (  # noqa: E402
@@ -55,7 +56,11 @@ from gauge_trajectory_diffusion.diffusion.scalers import (  # noqa: E402
     fit_gauge_input_scaler,
     fit_latent_scaler,
 )
-from gauge_trajectory_diffusion.diffusion.train import TrainingConfig, TrajectoryTrainer  # noqa: E402
+from gauge_trajectory_diffusion.diffusion.train import (  # noqa: E402
+    GradientNotFinite,
+    TrainingConfig,
+    TrajectoryTrainer,
+)
 from gauge_trajectory_diffusion.geometry.pointwise_gauge import (  # noqa: E402
     gauge_values,
     inverse,
@@ -808,7 +813,18 @@ def main(argv=None) -> int:
         total, count = 0.0, 0
         parts = {}
         for batch in train_loader:
-            step_loss = trainer.train_step(batch.to(device))
+            try:
+                step_loss = trainer.train_step(batch.to(device))
+            except (LossNotFinite, GradientNotFinite) as exc:
+                # Do not skip the batch or scale the loss: stop and report the state that
+                # produced it, so a diverging run never looks like a converging one.
+                (out / "failure.json").write_text(json.dumps(
+                    {"epoch": epoch, "step": step, "kind": type(exc).__name__,
+                     "reason": str(exc)}, indent=2
+                ), encoding="utf-8")
+                print(f"training stopped at epoch {epoch} step {step}: {exc}",
+                      file=sys.stderr, flush=True)
+                return 3
             total += float(step_loss["loss"])
             count += 1
             step += 1

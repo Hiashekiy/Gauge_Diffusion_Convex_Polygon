@@ -26,6 +26,10 @@ from ..losses.map_collision_loss import DEFAULT_SAMPLES_PER_SEGMENT, map_collisi
 from ..losses.trajectory_loss import predict_q0, trajectory_huber
 
 
+class LossNotFinite(ArithmeticError):
+    """A batch produced a non-finite loss; the message carries the offending state."""
+
+
 class ProcessError(ValueError):
     """Raised when the diffusion chain is asked to run with inconsistent settings."""
 
@@ -275,6 +279,11 @@ class TrajectoryDiffusionProcess:
         q_t = self.diffusion.q_sample(q0, t, eps)
 
         u_t, x_t, lam, progress = self.denoise_input(q_t, t, polys)
+        if not torch.isfinite(u_t).all() or not torch.isfinite(x_t).all():
+            raise LossNotFinite(self._explain_non_finite(
+                batch, mask, lam, t, "network input",
+                {"q_t": q_t, "z_t": self.unstandardise(q_t), "x_t": x_t, "u_t": u_t},
+            ))
         eps_hat = model(
             u_t,
             x_t,
@@ -286,6 +295,11 @@ class TrajectoryDiffusionProcess:
             batch.map_meta,
             mask,
         )
+        if not torch.isfinite(eps_hat).all():
+            raise LossNotFinite(self._explain_non_finite(
+                batch, mask, lam, t, "network output (inputs were finite)",
+                {"q_t": q_t, "x_t": x_t, "u_t": u_t, "eps_hat": eps_hat},
+            ))
 
         loss_eps = epsilon_mse(eps_hat, eps, mask)
         q0_hat = predict_q0(self.diffusion, q_t, t, eps_hat)
@@ -317,6 +331,13 @@ class TrajectoryDiffusionProcess:
             "loss_smooth_weighted": self.losses.smoothness_weight * loss_smooth,
         }
         total = sum(weighted.values())
+        if not torch.isfinite(total):
+            raise LossNotFinite(self._explain_non_finite(
+                batch, mask, lam, t, "loss",
+                {"q_t": q_t, "z0_hat": z0_hat, "x0|t": x_at_t, "eps_hat": eps_hat},
+                {"loss_epsilon": loss_eps, "loss_gt": loss_gt,
+                 "loss_map": loss_map, "loss_smooth": loss_smooth},
+            ))
         return {
             "loss": total,
             "loss_epsilon": loss_eps,
@@ -333,6 +354,36 @@ class TrajectoryDiffusionProcess:
             "t_mean": float(t.to(torch.float32).mean()),
             "required_clearance": self.losses.required_clearance,
         }
+
+    @torch.no_grad()
+    def _explain_non_finite(self, batch, mask, lam, t, stage: str, tensors: dict,
+                            terms: dict | None = None) -> str:
+        """Describe the batch that produced a non-finite value so a run never dies mute.
+
+        ``stage`` says where the value was caught (network input, network output, loss),
+        which separates a geometry blow-up from corrupted weights: a NaN output with
+        finite inputs can only come from the network itself.
+        """
+
+        def finite_max(tensor) -> str:
+            good = tensor[torch.isfinite(tensor)]
+            return f"{float(good.abs().max()):.4g}" if good.numel() else "none"
+
+        measured = ", ".join(
+            f"max |{name}|={finite_max(value)}" for name, value in tensors.items()
+        )
+        terms_text = ", ".join(
+            f"{name}={float(value) if torch.is_tensor(value) else value}"
+            for name, value in (terms or {}).items()
+        )
+        if "map_sdf" not in tensors:
+            measured += f", max |sdf|={float(batch.map_sdf.abs().max()):.4g}"
+        detail = f"; {terms_text}" if terms_text else ""
+        return (
+            f"non-finite {stage} at t in [{int(t.min())}, {int(t.max())}], "
+            f"lambda in [{float(lam.min()):.4g}, {float(lam.max()):.4g}]; "
+            f"{measured}{detail}"
+        )
 
     @torch.no_grad()
     def target_diagnostics(self, batch, timesteps: tuple[int, ...] | None = None) -> dict:
