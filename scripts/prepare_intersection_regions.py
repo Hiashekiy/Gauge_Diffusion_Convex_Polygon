@@ -3,9 +3,10 @@
 
 The design is: point ``i`` is constrained to ``P_i``; the segment between points ``i`` and
 ``i + 1`` is then guaranteed to stay inside the station region ``R_i`` because both
-endpoints lie in ``R_i`` (``P_i = R_{i-1} ∩ R_i`` for interior points, ``P_1 = R_1`` and
-``P_N = R_{N-1}``).  Training data already satisfies this: the corridor QP pinned both
-endpoints of every segment to the same region.
+endpoints lie in ``R_i``.  Training data already satisfies this: the corridor QP pinned
+both endpoints of every segment to the same region, so ``P_0 = R_0``,
+``P_i = R_{i-1} ∩ R_i`` and ``P_{N-1} = R_{N-2} ∩ R_{N-1}`` (the last point is the end of
+segment ``N - 2`` and additionally carries its own final region).
 
 Writes ``intersection.npz`` next to ``polytopes.npz`` with ``region_A``, ``region_b``,
 ``region_n_planes``, ``region_center`` and an explicit ``coordinate_frame``.  Samples
@@ -31,6 +32,17 @@ from gauge_trajectory_diffusion.data.maze_samples import (  # noqa: E402
 )
 
 
+def region_parts(i: int, n_points: int) -> list:
+    # Station regions the corridor QP pinned point ``i`` to (P_i = intersection).
+    if i == 0:
+        return [0]
+    if i == n_points - 1:
+        # Segment N-2 pins both of its endpoints to R_{N-2}; the final point is also
+        # constrained by its own region, so dropping one of the two would widen it.
+        return [n_points - 2, n_points - 1]
+    return [i - 1, i]
+
+
 def build(sample_dir: Path) -> dict:
     # Load through the dataset adapter so legacy y-down samples are converted before
     # the intersection is built.  The station regions in ``sample.npz`` are exactly the
@@ -46,12 +58,7 @@ def build(sample_dir: Path) -> dict:
     out_b = np.zeros((N, max_planes), np.float64)
     out_n = np.zeros(N, np.int64)
     for i in range(N):
-        if i == 0:
-            parts = [0]
-        elif i == N - 1:
-            parts = [N - 2]
-        else:
-            parts = [i - 1, i]
+        parts = region_parts(i, N)
         a_parts, b_parts = [], []
         for k in parts:
             a_parts.append(A[k, : n[k]])
@@ -118,6 +125,9 @@ def main(argv=None) -> int:
             arrays = build(d)
         except Exception as exc:  # noqa: BLE001
             bad += 1
+            # A failed rebuild must not leave the previous file behind: the loader
+            # cannot tell a stale intersection from a freshly built one.
+            (d / "intersection.npz").unlink(missing_ok=True)
             print(f"  {d.name}: failed ({exc})", flush=True)
             continue
         violation = float(arrays["gt_max_violation"])

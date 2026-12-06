@@ -26,7 +26,9 @@ import torch
 from gauge_polygon_star.geometry import gauge_torch
 from gauge_polygon_star.geometry.gauge import MIN_DENOM, InverseMapDomainError
 
-INVERSE_ERRORS = (InverseMapDomainError, gauge_torch.GeometryError)
+# Only genuine out-of-domain failures are recoverable: a malformed-geometry
+# GeometryError must surface instead of being projected back and hidden.
+INVERSE_ERRORS = (InverseMapDomainError, gauge_torch.InverseMapDomainError)
 
 _DEFAULT_CANVAS = 1.0
 _PAD_DISTANCE = 1.0

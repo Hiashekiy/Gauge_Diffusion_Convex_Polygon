@@ -31,6 +31,7 @@ from gauge_polygon_star.diffusion.gaussian_diffusion import GaussianDiffusion  #
 from gauge_trajectory_diffusion.data.maze_dataset import (  # noqa: E402
     MazeTrajectoryDataset,
     ResolutionBucketBatchSampler,
+    resolution_buckets,
 )
 from gauge_trajectory_diffusion.data.maze_samples import (  # noqa: E402
     collate_maze_samples,
@@ -39,10 +40,7 @@ from gauge_trajectory_diffusion.data.maze_samples import (  # noqa: E402
     sample_arrays,
     scan_samples,
 )
-from gauge_trajectory_diffusion.diffusion.gauge_schedule import (  # noqa: E402
-    build_schedule,
-    calibrate_lambda_max,
-)
+from gauge_trajectory_diffusion.diffusion.gauge_schedule import build_schedule  # noqa: E402
 from gauge_trajectory_diffusion.diffusion.process import (  # noqa: E402
     LossConfig,
     TrajectoryDiffusionProcess,
@@ -139,39 +137,92 @@ def prepare_scalers(dirs, diffusion, device, max_fit: int = 768, seed: int = 202
     scaler is fitted on that same target distribution.  The latent scaler and the
     ``lambda_max`` calibration stay on the static ``Z_0``; changing them would move
     the schedule that defines the time-varying targets in the first place.
+
+    Each map size is collated and fitted on its own, then the statistics are pooled:
+    mixing sizes in one batch is impossible, and fitting on whichever size happens to
+    come first would condition the other sizes with the wrong geometry.
     """
 
+    from gauge_trajectory_diffusion.data.maze_dataset import resolution_buckets
+    from gauge_trajectory_diffusion.diffusion.gauge_schedule import (
+        gauge_max_at_terminal,
+        lambda_max_from_gauge,
+    )
+    from gauge_trajectory_diffusion.diffusion.scalers import combine_coord_scalers
     from gauge_trajectory_diffusion.geometry.pointwise_gauge import inverse
 
     rng = np.random.default_rng(seed)
-    pick = rng.permutation(len(dirs))[: min(max_fit, len(dirs))]
-    items = [sample_arrays(load_sample(dirs[i])) for i in pick]
-    z0 = []
-    for start in range(0, len(items), 64):
-        batch = collate_maze_samples(items[start:start + 64]).to(device)
-        z0.append(inverse(batch.trajectory_gt, batch.polys(), lam=1.0))
-    z0 = torch.cat(z0, 0)
+    groups = resolution_buckets(dirs)
+    keys = sorted(groups)
+    if not keys:
+        raise ValueError("no training samples to fit the scalers on")
+    # Every map size contributes the same number of fit samples, so a 512 bucket with
+    # fewer files does not vanish behind a large 128 bucket.
+    quota = max(1, int(max_fit) // len(keys))
+    staged = []
+    per_map = []
+    for key in keys:
+        paths = groups[key]
+        pick = rng.permutation(len(paths))[: min(quota, len(paths))]
+        items = [sample_arrays(load_sample(paths[i])) for i in pick]
+        if not items:
+            continue
+        z0_parts = []
+        for start in range(0, len(items), 64):
+            batch = collate_maze_samples(items[start:start + 64]).to(device)
+            z0_parts.append(inverse(batch.trajectory_gt, batch.polys(), lam=1.0))
+        full = collate_maze_samples(items).to(device)
+        staged.append((key, full, torch.cat(z0_parts, 0)))
+        per_map.append({"map": list(key), "num_samples": len(items)})
+    if not staged:
+        raise ValueError("no training sample could be collated")
+
+    z0 = torch.cat([part for _, _, part in staged], 0)
     latent_scaler = fit_latent_scaler(z0)
-    q0 = latent_scaler.torch_norm(z0)
-    full = collate_maze_samples(items).to(device)
-    lambda_max, diag = calibrate_lambda_max(diffusion, q0, latent_scaler, full.polys())
+    gmax_parts = []
+    for key, full, z0_group in staged:
+        q0 = latent_scaler.torch_norm(z0_group)
+        g_max, _map_diag = gauge_max_at_terminal(
+            diffusion, q0, latent_scaler, full.polys()
+        )
+        gmax_parts.append(g_max)
+        print(
+            f"  map {key[0]}x{key[1]}@{key[2]:g}m: {len(z0_group)} fit samples, "
+            f"gauge max q99={float(np.quantile(g_max, 0.99)):.3f}",
+            flush=True,
+        )
+    # One lambda for every map size: pooling the maxima before the quantile keeps the
+    # schedule a single monotone map from t to lambda for the whole training set.
+    lambda_max, diag = lambda_max_from_gauge(
+        np.concatenate(gmax_parts), diagnostics={"per_map": per_map}
+    )
     schedule = build_schedule(
         diffusion, lambda_max,
         gamma=float(gamma) if gamma is not None else 1.0,
         diagnostics=diag,
     )
     time_varying = str(target_mode) == "time_varying"
-    gauge_scaler, gdiag = fit_gauge_input_scaler(
-        diffusion, schedule, latent_scaler, z0, full.polys(), timesteps=32,
-        time_varying=time_varying, trajectory_gt=full.trajectory_gt,
-    )
+    gauge_parts = []
+    for key, full, z0_group in staged:
+        scaler, gdiag = fit_gauge_input_scaler(
+            diffusion, schedule, latent_scaler, z0_group, full.polys(), timesteps=32,
+            time_varying=time_varying, trajectory_gt=full.trajectory_gt,
+        )
+        gauge_parts.append((scaler, int(gdiag["num_points"])))
+    gauge_scaler = combine_coord_scalers(gauge_parts)
     return latent_scaler, gauge_scaler, schedule, {
         "lambda_max": float(lambda_max),
         "gamma": float(schedule.gamma),
         "target_mode": str(target_mode),
         "calibration": diag,
-        "gauge_input": gdiag,
-        "num_fit_samples": len(items),
+        "gauge_input": {
+            "mean": [float(v) for v in gauge_scaler.mean],
+            "std": [float(v) for v in gauge_scaler.std],
+            "num_points": int(sum(n for _, n in gauge_parts)),
+            "fitted_per_map": True,
+        },
+        "num_fit_samples": int(z0.shape[0]),
+        "per_map": per_map,
     }
 
 
@@ -204,6 +255,7 @@ def build_process(cfg, args, diffusion, latent_scaler, gauge_scaler, schedule) -
 def decode_metrics(model, process, batch, steps: int, generator) -> dict:
     """Sample a batch and score the decoded geometry in physical space."""
 
+    from maze_pilot.coords import physical_to_image_xy
     from maze_pilot.validate import segment_collisions
 
     if process.losses.target_mode == "time_varying":
@@ -229,9 +281,14 @@ def decode_metrics(model, process, batch, steps: int, generator) -> dict:
 
     blocked = (batch.map_occ[:, 0] > 0.5).cpu().numpy()
     resolution = float(batch.map_meta.resolution)
+    height = int(blocked.shape[1])
+    # segment_collisions walks the occupancy grid, which lives in the image frame;
+    # the decoded trajectory is physical y-up, so convert before the exact check.
+    traj_np = physical_to_image_xy(
+        traj.cpu().numpy().reshape(-1, 2), resolution, height
+    ).reshape(traj.shape[0], traj.shape[1], 2)
     bad_segments = 0
     seg_total = 0
-    traj_np = traj.cpu().numpy()
     for b in range(traj_np.shape[0]):
         _bad, n_bad = segment_collisions(blocked[b], traj_np[b], resolution)
         bad_segments += int(n_bad)
@@ -245,6 +302,78 @@ def decode_metrics(model, process, batch, steps: int, generator) -> dict:
         "colliding_segments": int(bad_segments),
         "segment_total": int(seg_total),
     }
+
+
+def _first_batch_per_bucket(loader, keys) -> list:
+    """Collect one batch per map size from an epoch of a bucketed val loader."""
+
+    seen = {}
+    want = set(keys)
+    for batch in loader:
+        key = (
+            int(batch.map_occ.shape[-2]),
+            int(batch.map_occ.shape[-1]),
+            round(float(batch.map_meta.resolution), 9),
+        )
+        if key in seen or key not in want:
+            continue
+        seen[key] = batch
+        if len(seen) == len(want):
+            break
+    return [seen[key] for key in sorted(seen)]
+
+
+def evaluate_buckets(trainer, batches) -> dict:
+    """Validation loss over every map size, weighted by the number of points seen."""
+
+    totals = {}
+    weight = 0.0
+    for batch in batches:
+        row = trainer.evaluate(batch)
+        w = float(batch.trajectory_gt.shape[0])
+        weight += w
+        for key, value in row.items():
+            totals[key] = totals.get(key, 0.0) + float(value) * w
+    if weight <= 0.0:
+        return {}
+    return {key: value / weight for key, value in totals.items()}
+
+
+def decode_buckets(model, process, batches, steps: int, generator) -> dict:
+    """Decode one batch per map size and pool the geometry metrics."""
+
+    merged = {}
+    sse = 0.0
+    weight = 0.0
+    for batch in batches:
+        row = decode_metrics(model, process, batch, steps, generator)
+        w = float(batch.sample_mask.sum())
+        weight += w
+        sse += w * float(row["rmse_m"]) ** 2
+        for key in ("gauge_violation_rate", "start_error_m", "goal_error_m"):
+            merged[key] = merged.get(key, 0.0) + float(row[key]) * w
+        merged["max_gauge"] = max(
+            merged.get("max_gauge", 0.0), float(row["max_gauge"])
+        )
+        merged["colliding_segments"] = merged.get("colliding_segments", 0) + int(
+            row["colliding_segments"]
+        )
+        merged["segment_total"] = merged.get("segment_total", 0) + int(row["segment_total"])
+        merged["per_map"] = merged.get("per_map", []) + [
+            {"height": int(batch.map_occ.shape[-2]),
+             "width": int(batch.map_occ.shape[-1]),
+             "resolution_m": float(batch.map_meta.resolution),
+             "rmse_m": float(row["rmse_m"])}
+        ]
+    if weight <= 0.0:
+        return {}
+    for key in ("gauge_violation_rate", "start_error_m", "goal_error_m"):
+        merged[key] = merged[key] / weight
+    # Pooled RMSE, not the mean of per-batch RMSEs: the per-batch value is a root mean
+    # square over its own points, so the squared error is what pools exactly.
+    merged["rmse_m"] = float(np.sqrt(sse / weight))
+    merged["num_maps"] = len(batches)
+    return merged
 
 
 def _resolution_of(sample_id: str) -> int:
@@ -344,9 +473,25 @@ def main(argv=None) -> int:
     train_loader = DataLoader(train_ds, batch_sampler=train_sampler, **loader_kwargs)
     val_loader = DataLoader(val_ds, batch_sampler=val_sampler, **loader_kwargs)
 
-    fixed_val = next(iter(val_loader)).to(device)
-    sample_pool = val_ds.directories[: max(1, args.n_samples)]
-    sample_batch = collate_maze_samples([sample_arrays(load_sample(d)) for d in sample_pool]).to(device)
+    def _describe(buckets) -> str:
+        return ", ".join(
+            f"{key[0]}x{key[1]}@{key[2]:g}m={len(indices)}"
+            for key, indices in sorted(buckets.items())
+        )
+
+    print(f"train buckets: {_describe(train_sampler.buckets)}", flush=True)
+    print(f"val buckets: {_describe(val_sampler.buckets)}", flush=True)
+
+    # One fixed batch per map size: a single "first batch" evaluates whichever bucket
+    # the sampler happened to yield first and silently ignores the other map sizes.
+    fixed_val = [b.to(device) for b in _first_batch_per_bucket(val_loader, val_sampler.buckets)]
+    per_map_samples = max(1, int(args.n_samples) // max(1, len(val_sampler.buckets)))
+    sample_batches = [
+        collate_maze_samples([
+            sample_arrays(load_sample(path)) for path in paths[:per_map_samples]
+        ]).to(device)
+        for _, paths in sorted(resolution_buckets(val_ds.directories).items())
+    ]
 
     (out / "scalers.json").write_text(json.dumps({
         "latent": {"mean": latent_scaler.mean.tolist(), "std": latent_scaler.std.tolist()},
@@ -382,10 +527,12 @@ def main(argv=None) -> int:
         for key, value in parts.items():
             row[key] = value / max(1, count)
         if epoch % args.eval_every == 0 or epoch == 1:
-            row["val"] = trainer.evaluate(fixed_val)
+            row["val"] = evaluate_buckets(trainer, fixed_val)
         if epoch % args.sample_every == 0:
             model.eval()
-            row["val_geometry"] = decode_metrics(model, process, sample_batch, args.ddim_steps, gen)
+            row["val_geometry"] = decode_buckets(
+                model, process, sample_batches, args.ddim_steps, gen
+            )
             model.train()
         history.append(row)
         with metrics_path.open("a", encoding="utf-8") as handle:

@@ -42,27 +42,21 @@ class ScheduleError(ValueError):
     """Raised when the schedule or its calibration cannot be built honestly."""
 
 
-def calibrate_lambda_max(
+def gauge_max_at_terminal(
     diffusion,
     q0_norm: torch.Tensor,
     latent_scaler,
     polygons: PointwisePolygons,
     *,
-    lambda_max_floor: float = DEFAULT_LAMBDA_MAX_FLOOR,
-    initial_shrinkage_target: float = DEFAULT_SHRINKAGE_TARGET,
-    quantile: float = DEFAULT_QUANTILE,
     seed: int = 20261204,
     max_samples: int = 4096,
-) -> tuple[float, dict]:
-    """Calibrate ``lambda_max`` from standardised latents ``q0_norm (S, N, 2)``.
+) -> tuple[np.ndarray, dict]:
+    """Return the per-sample terminal gauge maxima ``g_max (S,)`` and diagnostics.
 
-    Returns ``(lambda_max, diagnostics)``.  Raises instead of defaulting when the
-    statistic is not finite: a wrong scale silently disables the whole method.
+    This is the part of the calibration that depends on the sample geometry, so a caller
+    with several map sizes runs it per size and pools the maxima before taking the
+    quantile.  Raises instead of defaulting when the statistic is not finite.
     """
-    if not 0.0 < initial_shrinkage_target < 1.0:
-        raise ScheduleError("initial_shrinkage_target must be in (0, 1)")
-    if not 0.0 < quantile < 1.0:
-        raise ScheduleError("quantile must be in (0, 1)")
     if isinstance(q0_norm, np.ndarray):
         q0_norm = torch.as_tensor(q0_norm, dtype=torch.float32)
 
@@ -124,11 +118,8 @@ def calibrate_lambda_max(
     diagnostics: dict = {
         "num_samples": int(g_max.size),
         "sample_seed": int(seed),
-        "calibration_quantile": float(quantile),
-        "initial_shrinkage_target": float(initial_shrinkage_target),
         "terminal_timestep": terminal,
         "abar_terminal": abar,
-        "lambda_max_floor": float(lambda_max_floor),
         "gauge_max_min": float(g_max.min()),
         "gauge_max_mean": float(g_max.mean()),
         "gauge_max_max": float(g_max.max()),
@@ -139,14 +130,45 @@ def calibrate_lambda_max(
             "lambda_max calibration produced non-finite gauge values at t=T-1; refusing to "
             f"fall back to a default scale. diagnostics={diagnostics}"
         )
+    return g_max, diagnostics
+
+
+def lambda_max_from_gauge(
+    g_max: np.ndarray,
+    *,
+    lambda_max_floor: float = DEFAULT_LAMBDA_MAX_FLOOR,
+    initial_shrinkage_target: float = DEFAULT_SHRINKAGE_TARGET,
+    quantile: float = DEFAULT_QUANTILE,
+    diagnostics: dict | None = None,
+) -> tuple[float, dict]:
+    """Turn pooled terminal gauge maxima into ``lambda_max`` and diagnostics.
+
+    Pooling the maxima of every map size before taking the quantile keeps one scale for
+    the whole training set.  Per-resolution scales would give the sampler several
+    incompatible meanings of the same ``lambda`` in one model.
+    """
+    if not 0.0 < initial_shrinkage_target < 1.0:
+        raise ScheduleError("initial_shrinkage_target must be in (0, 1)")
+    if not 0.0 < quantile < 1.0:
+        raise ScheduleError("quantile must be in (0, 1)")
+    g_max = np.asarray(g_max, dtype=np.float64).reshape(-1)
+    if g_max.size == 0:
+        raise ScheduleError("lambda_max calibration received no gauge values")
+    if not np.all(np.isfinite(g_max)):
+        raise ScheduleError("lambda_max calibration received non-finite gauge values")
 
     g_q = float(np.quantile(g_max, quantile))
     ratio = (1.0 - initial_shrinkage_target) / initial_shrinkage_target
     raw = ratio * g_q
     lambda_max = max(float(lambda_max_floor), raw)
     shrinkage = g_max / (lambda_max + g_max)
-    diagnostics.update(
+    merged = dict(diagnostics or {})
+    merged.update(
         {
+            "calibration_quantile": float(quantile),
+            "initial_shrinkage_target": float(initial_shrinkage_target),
+            "lambda_max_floor": float(lambda_max_floor),
+            "num_calibration_samples": int(g_max.size),
             "gauge_quantile": g_q,
             "quantile_ratio": ratio,
             "lambda_max_before_floor": raw,
@@ -158,7 +180,36 @@ def calibrate_lambda_max(
     )
     if not math.isfinite(lambda_max) or lambda_max < 1.0:
         raise ScheduleError(f"calibrated lambda_max is invalid: {lambda_max!r}")
-    return lambda_max, diagnostics
+    return lambda_max, merged
+
+
+def calibrate_lambda_max(
+    diffusion,
+    q0_norm: torch.Tensor,
+    latent_scaler,
+    polygons: PointwisePolygons,
+    *,
+    lambda_max_floor: float = DEFAULT_LAMBDA_MAX_FLOOR,
+    initial_shrinkage_target: float = DEFAULT_SHRINKAGE_TARGET,
+    quantile: float = DEFAULT_QUANTILE,
+    seed: int = 20261204,
+    max_samples: int = 4096,
+) -> tuple[float, dict]:
+    """Calibrate ``lambda_max`` on one map size; see the two steps it calls.
+
+    Returns ``(lambda_max, diagnostics)``.  Raises instead of defaulting when the
+    statistic is not finite: a wrong scale silently disables the whole method.
+    """
+    g_max, diagnostics = gauge_max_at_terminal(
+        diffusion, q0_norm, latent_scaler, polygons, seed=seed, max_samples=max_samples
+    )
+    return lambda_max_from_gauge(
+        g_max,
+        lambda_max_floor=lambda_max_floor,
+        initial_shrinkage_target=initial_shrinkage_target,
+        quantile=quantile,
+        diagnostics=diagnostics,
+    )
 
 
 def build_schedule(

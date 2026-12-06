@@ -13,6 +13,7 @@ device) and both are fitted on the training split only.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Sequence
 
 import numpy as np
 import torch
@@ -46,6 +47,37 @@ def fit_latent_scaler(z0: np.ndarray | torch.Tensor) -> CoordScaler:
     if np.any(std <= 0.0):
         raise ScalerError(f"degenerate latent spread: std={std.tolist()}")
     return CoordScaler(mean=mean, std=std)
+
+
+def combine_coord_scalers(parts: "Sequence[tuple[CoordScaler, int]]") -> CoordScaler:
+    """Merge per-group standardisers into one, weighting each group by its point count.
+
+    Fitting on the concatenation of the groups needs every group resident at once;
+    the exact pooled mean/variance gives the same numbers from per-group statistics,
+    which is what lets one map size be pre-processed, dropped and summed into the
+    running totals.
+    """
+    if not parts:
+        raise ScalerError("no scaler parts to combine")
+    total = 0
+    first = np.zeros(2, dtype=np.float64)
+    second = np.zeros(2, dtype=np.float64)
+    for scaler, count in parts:
+        n = int(count)
+        if n < 1:
+            raise ScalerError(f"scaler part has non-positive weight {count!r}")
+        mean = np.asarray(scaler.mean, dtype=np.float64).reshape(2)
+        std = np.asarray(scaler.std, dtype=np.float64).reshape(2)
+        total += n
+        first += n * mean
+        second += n * (std * std + mean * mean)
+    mean = first / total
+    var = second / total - mean * mean
+    if np.any(var <= 0.0) or not np.all(np.isfinite(var)):
+        raise ScalerError(
+            f"pooled gauge input statistics are degenerate: mean={mean.tolist()} var={var.tolist()}"
+        )
+    return CoordScaler(mean=mean, std=np.sqrt(var))
 
 
 def fit_gauge_input_scaler(

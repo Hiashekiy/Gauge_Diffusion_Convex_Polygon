@@ -10,6 +10,45 @@ import numpy as np
 from .maze_samples import MazeSample, load_sample, sample_arrays, scan_samples
 
 
+MapKey = tuple
+
+
+def bucket_key(directory: Path) -> MapKey:
+    """``(height, width, resolution_m)`` of one sample's map, read from its metadata."""
+    import json
+
+    meta = json.loads((Path(directory) / "metadata.json").read_text(encoding="utf-8"))
+    map_meta = meta["map"]
+    return (
+        int(map_meta["height"]),
+        int(map_meta["width"]),
+        round(float(map_meta["resolution_m"]), 9),
+    )
+
+
+def resolution_buckets(directories: Sequence[Path]) -> Dict[MapKey, List[Path]]:
+    """Group sample directories by map geometry, preserving the input order."""
+
+    buckets: Dict[MapKey, List[Path]] = {}
+    for directory in directories:
+        buckets.setdefault(bucket_key(directory), []).append(Path(directory))
+    return buckets
+
+
+def bucket_batch_count(num_items: int, batch_size: int, drop_last: bool) -> int:
+    """Number of batches one bucket yields, keeping a single short batch alive.
+
+    ``drop_last`` must not erase a whole map size that is smaller than one batch:
+    with 128/256/512 enabled together the small buckets would otherwise never be
+    trained on.  Only the trailing ragged batch of a bucket that does have full
+    batches is dropped.
+    """
+    full = int(num_items) // int(batch_size)
+    if not drop_last:
+        return int(np.ceil(int(num_items) / int(batch_size)))
+    return full if full > 0 else (1 if int(num_items) > 0 else 0)
+
+
 class MazeTrajectoryDataset:
     """Minimal map-style dataset; each item is one sample's tensor dictionary.
 
@@ -57,8 +96,6 @@ class ResolutionBucketBatchSampler:
         drop_last: bool = False,
         seed: int = 20261206,
     ) -> None:
-        import json
-
         if isinstance(directories, (str, Path)):
             directories = scan_samples(Path(directories))
         self.directories = [Path(d) for d in directories]
@@ -71,24 +108,16 @@ class ResolutionBucketBatchSampler:
         self.drop_last = bool(drop_last)
         self.seed = int(seed)
         self.epoch = 0
-        self.buckets: Dict[tuple, List[int]] = {}
+        self.buckets: Dict[MapKey, List[int]] = {}
         for index, directory in enumerate(self.directories):
-            meta = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
-            map_meta = meta["map"]
-            key = (
-                int(map_meta["height"]),
-                int(map_meta["width"]),
-                round(float(map_meta["resolution_m"]), 9),
-            )
-            self.buckets.setdefault(key, []).append(index)
+            self.buckets.setdefault(bucket_key(directory), []).append(index)
 
     def set_epoch(self, epoch: int) -> None:
         self.epoch = int(epoch)
 
     def __len__(self) -> int:
         return sum(
-            len(indices) // self.batch_size if self.drop_last
-            else int(np.ceil(len(indices) / self.batch_size))
+            bucket_batch_count(len(indices), self.batch_size, self.drop_last)
             for indices in self.buckets.values()
         )
 
@@ -101,7 +130,9 @@ class ResolutionBucketBatchSampler:
                 indices = [indices[i] for i in rng.permutation(len(indices))]
             for start in range(0, len(indices), self.batch_size):
                 chunk = indices[start:start + self.batch_size]
-                if len(chunk) == self.batch_size or not self.drop_last:
+                # A bucket smaller than one batch keeps its only chunk even with
+                # drop_last: dropping it would delete that map size from training.
+                if len(chunk) == self.batch_size or not self.drop_last or start == 0:
                     batches.append(chunk)
         if self.shuffle:
             batches = [batches[i] for i in rng.permutation(len(batches))]

@@ -47,6 +47,7 @@ class EndpointPair:
     straight_distance_m: float
     shortest_length_m: float
     map_height: int = 0
+    resolution_m: float = 0.0
 
     def to_dict(self) -> Dict[str, object]:
         if self.map_height > 0:
@@ -104,6 +105,7 @@ def _describe(maze: MazeMap, cfg: PilotConfig, start_cell, goal_cell, pair_id: s
         straight_distance_m=straight,
         shortest_length_m=float(length),
         map_height=maze.height,
+        resolution_m=float(maze.resolution_m),
     )
 
 

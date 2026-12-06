@@ -32,6 +32,15 @@ class GeometryError(ValueError):
     """Raised when the polygon conditions cannot define a Gauge map."""
 
 
+class InverseMapDomainError(GeometryError):
+    """Raised when a point lies outside the expanded inverse-map domain.
+
+    Separate from the generic condition errors so a caller that recovers from an
+    out-of-domain point (projection back into the polygon) does not also swallow a
+    malformed-geometry bug.
+    """
+
+
 def _validate_shapes(
     z: torch.Tensor,
     edge_feats: torch.Tensor,
@@ -179,7 +188,7 @@ def expanded_inverse(
     if bool(bad.any()):
         finite = denom[torch.isfinite(denom)]
         worst = float(finite.min()) if finite.numel() else float("nan")
-        raise GeometryError(
+        raise InverseMapDomainError(
             f"{int(bad.sum())} point(s) outside the expanded inverse-map domain "
             f"(min 1 - g/lambda = {worst:.3e} < {min_denom}, or non-finite)"
         )
