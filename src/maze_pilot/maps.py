@@ -9,7 +9,12 @@ from typing import Dict, Tuple
 
 import numpy as np
 
-from .coords import CoordinateError, maze_start_goal_to_metric
+from .coords import (
+    CoordinateError,
+    image_to_physical_xy,
+    maze_start_goal_to_metric,
+    physical_extent,
+)
 
 
 @dataclass(frozen=True)
@@ -44,7 +49,12 @@ class MazeMap:
 
     @property
     def extent(self) -> Tuple[float, float, float, float]:
-        """``(xmin, ymin, xmax, ymax)`` of the cell-centre domain in metres."""
+        """``(xmin, ymin, xmax, ymax)`` of the **image** frame.
+
+        The pipeline's adapter, occupancy lookup and QP all work in image coordinates,
+        so this remains the raster frame.  Exported metadata uses
+        :attr:`physical_extent` instead.
+        """
 
         return (
             -0.5 * self.resolution_m,
@@ -52,6 +62,20 @@ class MazeMap:
             (self.width - 0.5) * self.resolution_m,
             (self.height - 0.5) * self.resolution_m,
         )
+
+    @property
+    def physical_extent(self) -> Tuple[float, float, float, float]:
+        """``(xmin, ymin, xmax, ymax)`` of the y-up pixel-centre frame."""
+
+        return physical_extent(self.width, self.height, self.resolution_m)
+
+    @property
+    def start_xy_physical(self) -> np.ndarray:
+        return image_to_physical_xy(self.start_xy[None], self.resolution_m, self.height)[0]
+
+    @property
+    def goal_xy_physical(self) -> np.ndarray:
+        return image_to_physical_xy(self.goal_xy[None], self.resolution_m, self.height)[0]
 
     @property
     def free_fraction(self) -> float:
@@ -68,8 +92,9 @@ class MazeMap:
             "free_fraction": self.free_fraction,
             "start_cell_xy": [int(self.start_cell[0]), int(self.start_cell[1])],
             "goal_cell_xy": [int(self.goal_cell[0]), int(self.goal_cell[1])],
-            "start_xy_m": [float(v) for v in self.start_xy],
-            "goal_xy_m": [float(v) for v in self.goal_xy],
+            "start_xy_m": [float(v) for v in self.start_xy_physical],
+            "goal_xy_m": [float(v) for v in self.goal_xy_physical],
+            "coordinate_frame": "physical_y_up_pixel_centre",
         }
 
 

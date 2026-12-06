@@ -20,7 +20,7 @@ import torch
 from gauge_polygon_star.diffusion.gauge_schedule import deterministic_subset, stratified_timesteps
 from gauge_polygon_star.models.normalization import CoordScaler
 
-from ..geometry.pointwise_gauge import PointwisePolygons, forward
+from ..geometry.pointwise_gauge import PointwisePolygons, forward, inverse
 
 DEFAULT_INPUT_SCALER_TIMESTEPS = 32
 DEFAULT_INPUT_SCALER_SAMPLES = 4096
@@ -58,11 +58,18 @@ def fit_gauge_input_scaler(
     timesteps: int = DEFAULT_INPUT_SCALER_TIMESTEPS,
     max_samples: int = DEFAULT_INPUT_SCALER_SAMPLES,
     seed: int = DEFAULT_INPUT_SCALER_SEED,
+    time_varying: bool = False,
+    trajectory_gt: np.ndarray | torch.Tensor | None = None,
 ) -> tuple[CoordScaler, dict]:
     """Fit the pre-image standardiser on a stratified set of real DDPM timesteps.
 
-    ``z0`` is the physical latent target ``Z_0``; the diffusion state is rebuilt for each
+    ``z0`` is the static physical latent target; the diffusion state is rebuilt for each
     sampled timestep exactly as training does, then mapped with ``lambda_t``.
+
+    With ``time_varying=True`` the clean target itself depends on ``t``:
+    ``z0_t = F_{P,lambda_t}^{-1}(X_GT)``.  The scaler must then be fitted on that
+    distribution, otherwise the high-noise inputs are normalised with statistics from a
+    different target.  ``trajectory_gt`` supplies the physical training trajectories.
     """
     if isinstance(z0, torch.Tensor):
         z0 = z0.detach().cpu().numpy()
@@ -92,13 +99,12 @@ def fit_gauge_input_scaler(
     count = 0
     max_abs = 0.0
     gen = torch.Generator(device="cpu").manual_seed(int(seed))
-    q0_all = latent_scaler.torch_norm(torch.as_tensor(z0, dtype=torch.float32))
-    total_samples = int(q0_all.shape[0])
+    q0_static = latent_scaler.torch_norm(torch.as_tensor(z0, dtype=torch.float32))
+    total_samples = int(q0_static.shape[0])
     take = min(int(max_samples), total_samples)
-    # Seed-reproducible selection over the *whole* split, not ``q0_all[:take]``: a split
-    # ordered by map / scene would otherwise fit the statistics on its first few maps.
+    # Seed-reproducible selection over the *whole* split, not ``q0_static[:take]``: a
+    # split ordered by map / scene would otherwise fit the statistics on its first maps.
     index = torch.from_numpy(deterministic_subset(total_samples, take, int(seed)))
-    q0_all = q0_all[index]
     polys = polygons.expand(total_samples) if polygons.batch == 1 else polygons
     polys = PointwisePolygons(
         centers=polys.centers[index],
@@ -106,15 +112,36 @@ def fit_gauge_input_scaler(
         distances=polys.distances[index],
         mask=polys.mask[index],
     )
+    targets = None
+    if time_varying:
+        if trajectory_gt is None:
+            raise ScalerError("time_varying=True requires trajectory_gt")
+        if isinstance(trajectory_gt, torch.Tensor):
+            trajectory_gt = trajectory_gt.detach().cpu().numpy()
+        targets = np.asarray(trajectory_gt, dtype=np.float64)
+        if targets.shape != (total_samples, z0.shape[1], 2):
+            raise ScalerError(
+                f"trajectory_gt must be {(total_samples, z0.shape[1], 2)}, got {targets.shape}"
+            )
+        targets = torch.as_tensor(targets[index], dtype=torch.float32)
+    elif trajectory_gt is not None:
+        raise ScalerError("trajectory_gt was provided but time_varying is False")
     with torch.no_grad():
         for t in ts:
             abar = float(diffusion.alphas_cumprod[int(t)].item())
+            lam_value = float(schedule.lambda_at(int(t), num_timesteps))
+            if targets is None:
+                q0 = q0_static[index]
+            else:
+                lam_z = torch.full((take,), lam_value, dtype=torch.float32)
+                z0_t = inverse(targets, polys, lam=lam_z)
+                q0 = latent_scaler.torch_norm(z0_t)
             q_t = (
-                np.sqrt(abar) * q0_all
-                + np.sqrt(max(0.0, 1.0 - abar)) * torch.randn(q0_all.shape, generator=gen)
+                np.sqrt(abar) * q0
+                + np.sqrt(max(0.0, 1.0 - abar)) * torch.randn(q0.shape, generator=gen)
             )
             z_t = latent_scaler.torch_denorm(q_t)
-            lam = torch.full((take,), float(schedule.lambda_at(int(t), num_timesteps)))
+            lam = torch.full((take,), lam_value)
             x = forward(z_t, polys, lam)
             flat = x.to(torch.float64).reshape(-1, 2)
             total += flat.sum(dim=0).numpy()
@@ -129,7 +156,7 @@ def fit_gauge_input_scaler(
         raise ScalerError(f"degenerate gauge input statistics: mean={mean.tolist()} var={var.tolist()}")
     std = np.sqrt(var)
     diagnostics = {
-        "num_samples": int(q0_all.shape[0]),
+        "num_samples": int(take),
         "split_size": total_samples,
         "sample_selection": "deterministic_subset(split, max_samples, seed)",
         "selected_index": [int(i) for i in index[:16].tolist()],
@@ -137,6 +164,8 @@ def fit_gauge_input_scaler(
         "timesteps": [int(t) for t in ts],
         "sample_seed": int(seed),
         "lambda_max": float(schedule.lambda_max),
+        "time_varying": bool(time_varying),
+        "target_source": "inverse(X_GT, lambda_t)" if time_varying else "static Z_0",
         "num_points": int(count),
         "mean": [float(v) for v in mean],
         "std": [float(v) for v in std],

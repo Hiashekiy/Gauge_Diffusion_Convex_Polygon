@@ -24,15 +24,29 @@ from ..geometry.corridor_constraints import (
     broadcast_polygon,
     build_pointwise_polygons,
 )
-from ..geometry.pointwise_gauge import PointwisePolygons, forward, gauge_values, inverse
+from ..geometry.pointwise_gauge import (
+    INVERSE_ERRORS,
+    PointwisePolygons,
+    forward,
+    gauge_values,
+    inverse,
+)
 from ..utils.coordinate_transform import MapGeometry
 
 DEFAULT_STEPS = 50
 ENDPOINT_TOLERANCE = 1e-5
+# Radial projection used only to re-enter the *next* inverse-map domain.  It is a
+# numerical repair of the re-encode, not a change to the current prediction.
+REWRAP_SAFETY = 1e-3
+REWRAP_MIN_SCALE = 1e-3
 
 
 class SamplingError(ValueError):
     """Raised when sampling is asked for an inconsistent shape or an illegal endpoint."""
+
+
+class RewrapError(SamplingError):
+    """Raised when a clean estimate cannot be re-encoded into the next Gauge frame."""
 
 
 def generic_polygon(
@@ -100,6 +114,8 @@ class SampleResult:
     raw_trajectory: torch.Tensor      # decode before endpoint restoration
     polygons: PointwisePolygons       # the single set used for the whole loop
     steps: int
+    rewrap_failures: torch.Tensor | None = None   # (B,) per-sample repairs, time-varying only
+    rewrap_recoveries: torch.Tensor | None = None  # (B,) repairs that needed projection
 
 
 @torch.no_grad()
@@ -209,7 +225,8 @@ def sample_time_varying(
     q = torch.randn(b, n, 2, generator=generator, device=device, dtype=dtype)
     seq = torch.linspace(0, diffusion.num_timesteps - 1, int(steps) + 1).round().long().flip(0)
     abar = diffusion.alphas_cumprod.to(device=device, dtype=dtype)
-    rewrap_failures = 0
+    rewrap_failures = torch.zeros(b, dtype=torch.long, device=device)
+    rewrap_recoveries = torch.zeros(b, dtype=torch.long, device=device)
     final = None
     last_q0 = None
 
@@ -232,19 +249,58 @@ def sample_time_varying(
             final = forward(z0_hat, polys, lam=1.0)
             break
         lam_next, _ = process.lambda_and_progress(t_next.expand(b))
+        lam_next = lam_next.to(dtype).reshape(-1)
+        # A failed re-encode used to fall back to ``z0_hat``.  That changes the physical
+        # prediction: F_{P,lam_next}(z0_hat) != F_{P,lam}(z0_hat).  Repair the offending
+        # samples with an explicit radial projection toward their polygon centre and
+        # reject the sample if that still cannot enter the next inverse domain.
         try:
-            z_next = inverse(x0_hat, polys, lam=lam_next.to(dtype).reshape(-1))
-        except Exception:  # the estimate can leave the next frame; keep the previous one
-            rewrap_failures += 1
-            z_next = z0_hat
+            z_next = inverse(x0_hat, polys, lam=lam_next)
+        except INVERSE_ERRORS:
+            z_next = torch.empty_like(x0_hat)
+            for sample in range(b):
+                sample_polys = polys.subset(sample)
+                sample_lam = lam_next[sample] if lam_next.ndim == 1 else lam_next[sample].min()
+                lam_i = torch.full((1,), float(sample_lam), device=device, dtype=dtype)
+                try:
+                    # The whole-batch call failed, but another sample may be the cause.
+                    z_next[sample] = inverse(
+                        x0_hat[sample:sample + 1], sample_polys, lam=lam_i
+                    )[0]
+                    continue
+                except INVERSE_ERRORS:
+                    pass
+                rewrap_failures[sample] += 1
+                target = float(sample_lam) * (1.0 - REWRAP_SAFETY)
+                centre = polys.centers[sample]
+                with torch.no_grad():
+                    g = gauge_values(x0_hat[sample:sample + 1], sample_polys)[0]
+                    finite = torch.isfinite(g)
+                    worst = float(g[finite].max()) if bool(finite.any()) else float("-inf")
+                scale = 1.0 if worst <= target else max(target / worst, REWRAP_MIN_SCALE)
+                candidate = centre + scale * (x0_hat[sample] - centre)
+                try:
+                    z_next[sample] = inverse(candidate[None], sample_polys, lam=lam_i)[0]
+                except INVERSE_ERRORS as inner:
+                    raise RewrapError(
+                        f"sample {sample}, step t={int(t[0])}->{int(t_next)}: re-encode failed "
+                        f"even after projection (g={worst:.4f}, lambda_next="
+                        f"{float(sample_lam):.4f}): {inner}"
+                    ) from inner
+                if scale < 1.0:
+                    rewrap_recoveries[sample] += 1
         q0_next = process.standardise(z_next)
         a_next = abar[int(t_next)].view(1, 1, 1)
         q = a_next.sqrt() * q0_next + (1.0 - a_next).sqrt() * eps_hat
 
     if final is None:
         raise SamplingError("sampling produced no step")
-    if rewrap_failures:
-        print(f"[sample_time_varying] {rewrap_failures} re-warp fallbacks")
+    if int(rewrap_failures.sum()):
+        print(
+            f"[sample_time_varying] {int(rewrap_failures.sum())} re-wrap domain "
+            f"failures; {int(rewrap_recoveries.sum())} recovered by projection; "
+            f"sample counts {rewrap_failures.tolist()}"
+        )
     trajectory = final
     if restore_endpoints:
         trajectory = restore_start_goal(final, batch.start_goal, polys)
@@ -254,6 +310,8 @@ def sample_time_varying(
         raw_trajectory=final,
         polygons=polys,
         steps=int(steps),
+        rewrap_failures=rewrap_failures,
+        rewrap_recoveries=rewrap_recoveries,
     )
 
 

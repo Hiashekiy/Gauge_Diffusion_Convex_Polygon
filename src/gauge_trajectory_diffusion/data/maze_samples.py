@@ -6,7 +6,10 @@ convex regions as half spaces, the occupancy grid and the endpoint pair.  This m
 turns that on-disk representation into the tensors :class:`TrajectoryBatch` expects.
 
 Geometry conventions match the rest of the package: metres, y up, cell ``(row, col)``
-centred at ``(x, y) = (col*r, (H-1-row)*r)``; see :class:`MapGeometry`.
+centred at ``(x, y) = ((col + 0.5)*r, (H - row - 0.5)*r)``; see
+:class:`MapGeometry`.  Datasets written before the coordinate fix used the raster
+frame (``x = col*r``, ``y = row*r``, row down); :func:`load_sample` converts those
+legacy arrays on read and never exposes an unmarked frame.
 """
 
 from __future__ import annotations
@@ -20,8 +23,14 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 
 from ..utils.coordinate_transform import MapGeometry
+from maze_pilot.coords import (
+    image_halfspaces_to_physical,
+    image_to_physical_xy,
+)
 
 MIN_PLANE_DISTANCE = 1e-4
+PHYSICAL_FRAME = "physical_y_up_pixel_centre"
+LEGACY_IMAGE_FRAME = "image_y_down_integer_cell"
 
 
 class MazeSampleError(RuntimeError):
@@ -42,6 +51,7 @@ class MazeSample:
     resolution_m: float
     metadata: Dict
     centres: Optional[np.ndarray] = None   # (N, 2) Chebyshev centres, stored by postprocess
+    coordinate_frame: str = PHYSICAL_FRAME
 
 
 def _read_json(path: Path) -> Dict:
@@ -88,24 +98,51 @@ def load_sample(directory: Path) -> MazeSample:
     if not np.all(np.isfinite(trajectory)):
         raise MazeSampleError(f"{directory.name}: trajectory has non-finite values")
 
+    sample_frame = str(data["coordinate_frame"]) if "coordinate_frame" in data else ""
+    meta_frame = str(meta.get("coordinate_frame", ""))
+    if sample_frame and meta_frame and sample_frame != meta_frame:
+        raise MazeSampleError(
+            f"{directory.name}: sample.npz frame {sample_frame!r} disagrees with "
+            f"metadata frame {meta_frame!r}"
+        )
+    frame = sample_frame or meta_frame or LEGACY_IMAGE_FRAME
+    if frame not in (PHYSICAL_FRAME, LEGACY_IMAGE_FRAME):
+        raise MazeSampleError(f"{directory.name}: unknown coordinate frame {frame!r}")
+
+    height = int(np.asarray(data["occupancy"]).shape[0])
+    resolution = float(meta["map"]["resolution_m"])
+    region_A = np.asarray(data["region_A"], dtype=np.float64)
+    region_b = np.asarray(data["region_b"], dtype=np.float64)
+    centres = (np.asarray(data["region_center"], dtype=np.float64)
+               if "region_center" in data else None)
     start_goal = np.asarray(
         [np.asarray(meta["pair"]["start_xy_m"], dtype=np.float64),
          np.asarray(meta["pair"]["goal_xy_m"], dtype=np.float64)]
     )
+    if frame == LEGACY_IMAGE_FRAME:
+        trajectory = image_to_physical_xy(trajectory, resolution, height)
+        start_goal = image_to_physical_xy(start_goal, resolution, height)
+        region_A, region_b = image_halfspaces_to_physical(region_A, region_b, resolution, height)
+        if centres is not None:
+            centres = image_to_physical_xy(centres, resolution, height)
+        meta = dict(meta)
+        meta["coordinate_frame_original"] = LEGACY_IMAGE_FRAME
+        meta["coordinate_frame"] = PHYSICAL_FRAME
+
     return MazeSample(
         sample_id=str(meta["sample_id"]),
         map_id=str(meta["map"]["instance"]),
         directory=directory,
         trajectory=trajectory,
-        region_A=np.asarray(data["region_A"], dtype=np.float64),
-        region_b=np.asarray(data["region_b"], dtype=np.float64),
+        region_A=region_A,
+        region_b=region_b,
         region_n=np.asarray(data["region_n_planes"], dtype=np.int64),
-        centres=(np.asarray(data["region_center"], dtype=np.float64)
-                 if "region_center" in data else None),
+        centres=centres,
         occupancy=np.asarray(data["occupancy"], dtype=np.uint8),
         start_goal=start_goal,
-        resolution_m=float(meta["map"]["resolution_m"]),
+        resolution_m=resolution,
         metadata=meta,
+        coordinate_frame=PHYSICAL_FRAME,
     )
 
 
@@ -167,6 +204,21 @@ def sample_arrays(sample: MazeSample) -> Dict[str, np.ndarray]:
         region_b = zz["region_b"].astype(np.float64)
         region_n = zz["region_n_planes"].astype(np.int64)
         centres = zz["region_center"].astype(np.float64)
+        inter_frame = str(zz["coordinate_frame"]) if "coordinate_frame" in zz else ""
+        if inter_frame and inter_frame != PHYSICAL_FRAME:
+            raise MazeSampleError(
+                f"{sample.sample_id}: intersection.npz frame {inter_frame!r} is not "
+                f"{PHYSICAL_FRAME!r}"
+            )
+        if not inter_frame:
+            # Every writer after the coordinate fix records the frame.  An unmarked
+            # intersection is therefore an old raster-frame file, even when the
+            # sample itself has already been regenerated with a physical marker.
+            height = int(sample.occupancy.shape[0])
+            region_a, region_b = image_halfspaces_to_physical(
+                region_a, region_b, sample.resolution_m, height
+            )
+            centres = image_to_physical_xy(centres, sample.resolution_m, height)
         n, jmax = region_a.shape[0], region_a.shape[1]
     else:
         region_a, region_b, region_n = sample.region_A, sample.region_b, sample.region_n

@@ -43,13 +43,14 @@ from gauge_trajectory_diffusion.diffusion.scalers import TrajectoryScalers  # no
 from gauge_trajectory_diffusion.geometry.pointwise_gauge import (  # noqa: E402
     forward,
     gauge_values,
+    inverse,
 )
 from gauge_trajectory_diffusion.models.model import MapConditionedTrajectoryModel  # noqa: E402
 from gauge_polygon_star.diffusion.gaussian_diffusion import GaussianDiffusion  # noqa: E402
 from gauge_polygon_star.models.normalization import CoordScaler  # noqa: E402
 
 
-def build(ckpt_path: str, device: str = "cpu"):
+def build(ckpt_path: str, device: str = "cpu", target_mode: str | None = None):
     state = torch.load(ckpt_path, map_location=device, weights_only=False)
     diff_cfg = state["diffusion"]
     diffusion = GaussianDiffusion(
@@ -79,20 +80,33 @@ def build(ckpt_path: str, device: str = "cpu"):
         schedule=schedule,
         latent_scaler=scalers.latent,
         gauge_input_scaler=scalers.gauge_input,
-        losses=LossConfig(),
+        losses=LossConfig(
+            target_mode=str(
+                target_mode or state.get("target_mode", "static")
+            )
+        ),
     )
     return model, process
 
 
 def render(sample, model, process, index, out_path: Path, seed: int = 20261206, t_step: int | None = None):
     batch = collate_maze_samples([sample_arrays(sample)])
-    polys = batch.polys()
     device = next(model.parameters()).device
+    batch = batch.to(device)
+    polys = batch.polys()
 
     t_value = process.diffusion.num_timesteps - 1 if t_step is None else int(t_step)
     t = torch.full((1,), t_value, dtype=torch.long, device=device)
     g = torch.Generator(device="cpu").manual_seed(seed + index)
-    q0_true = process.encode_target(batch)
+    # DDPM starts from q0 = Norm(Z0).  In time-varying mode the clean target is
+    # Z0^(t) = F^{-1}(X_GT, lambda_t), not the static inverse, and it must be
+    # standardised before q_sample; the old code fed the raw static latent.
+    lam, _ = process.lambda_and_progress(t)
+    if process.losses.target_mode == "time_varying":
+        z0_true = inverse(batch.trajectory_gt, polys, lam=lam)
+    else:
+        z0_true = process.encode_target(batch)
+    q0_true = process.standardise(z0_true)
     eps = torch.randn(1, batch.num_points, 2, generator=g)
     q = process.diffusion.q_sample(q0_true, t, eps.to(device))
     u_t, x_t, lam, progress = process.denoise_input(q, t, polys)
@@ -132,7 +146,7 @@ def render(sample, model, process, index, out_path: Path, seed: int = 20261206, 
                   extent=extent, zorder=1, interpolation="nearest")
         ax.plot(gt[:, 0], gt[:, 1], color="#2ca02c", lw=1.4, ls="--", zorder=4, label="label")
         ax.set_xlim(extent[0], extent[1])
-        ax.set_ylim(extent[3], extent[2])
+        ax.set_ylim(extent[2], extent[3])
         ax.set_aspect("equal")
         ax.set_title(title, fontsize=9)
 
@@ -140,7 +154,7 @@ def render(sample, model, process, index, out_path: Path, seed: int = 20261206, 
     pad_x = 0.05 * max(1.0, float(z[:, 0].max() - z[:, 0].min()))
     pad_y = 0.05 * max(1.0, float(z[:, 1].max() - z[:, 1].min()))
     axes[0].set_xlim(float(z[:, 0].min()) - pad_x, float(z[:, 0].max()) + pad_x)
-    axes[0].set_ylim(float(z[:, 1].max()) + pad_y, float(z[:, 1].min()) - pad_y)
+    axes[0].set_ylim(float(z[:, 1].min()) - pad_y, float(z[:, 1].max()) + pad_y)
     axes[0].scatter(z[:, 0], z[:, 1], s=6, color="#d62728", zorder=3, label="ẑ0")
 
     axes[1].plot(xl[:, 0], xl[:, 1], color="#d62728", lw=1.6, zorder=3, label="F_{P,λ}(ẑ0)")
@@ -150,8 +164,8 @@ def render(sample, model, process, index, out_path: Path, seed: int = 20261206, 
     pad_y = 0.05 * max(1.0, float(np.ptp(xl[:, 1])))
     axes[1].set_xlim(min(extent[0], float(xl[:, 0].min())) - pad_x,
                      max(extent[1], float(xl[:, 0].max())) + pad_x)
-    axes[1].set_ylim(max(extent[3], float(xl[:, 1].max())) + pad_y,
-                     min(extent[2], float(xl[:, 1].min())) - pad_y)
+    axes[1].set_ylim(min(extent[2], float(xl[:, 1].min())) - pad_y,
+                     max(extent[3], float(xl[:, 1].max())) + pad_y)
     axes[1].scatter(xl[:, 0], xl[:, 1], s=6, color="#d62728", zorder=3)
 
     axes[2].plot(xs[:, 0], xs[:, 1], color="#d62728", lw=1.6, zorder=3, label="F_{P,1}(ẑ0)")
@@ -191,6 +205,8 @@ def main(argv=None):
     parser.add_argument("--sizes", default="128")
     parser.add_argument("--out", default="outputs/first_step_gauge")
     parser.add_argument("--t", type=int, default=None, help="denoising step to inspect")
+    parser.add_argument("--indices", default="", help="comma separated positions inside the split")
+    parser.add_argument("--target-mode", default=None, choices=("static", "time_varying"))
     args = parser.parse_args(argv)
 
     dirs = scan_samples(args.data)
@@ -200,9 +216,13 @@ def main(argv=None):
     split = map_level_split([d.name for d in dirs], seed=20261206)
     if args.split != "train":
         dirs = [d for d in dirs if d.name.split("__")[0] in split[args.split]]
-    dirs = dirs[: args.n]
+    if args.indices:
+        picks = [int(v) for v in args.indices.split(",")]
+        dirs = [dirs[i] for i in picks if 0 <= i < len(dirs)]
+    else:
+        dirs = dirs[: args.n]
 
-    model, process = build(args.checkpoint)
+    model, process = build(args.checkpoint, target_mode=args.target_mode)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     rows = []

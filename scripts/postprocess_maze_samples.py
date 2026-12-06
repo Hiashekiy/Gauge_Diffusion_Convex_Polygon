@@ -29,6 +29,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from maze_pilot.coords import physical_to_image_xy  # noqa: E402
+
 DEFAULT_CONFIG = ROOT / "configs" / "pilot" / "maze_pilot.yaml"
 _STATE: dict = {}
 
@@ -152,6 +154,10 @@ def _process(directory: str) -> dict:
         region_n = np.asarray(data["region_n_planes"], dtype=np.int64)
         resolution = float(meta["map"]["resolution_m"])
         blocked = np.asarray(data["occupancy"]).astype(bool)
+        frame = str(meta.get("coordinate_frame", "")).strip()
+        if not frame:
+            frame = (str(data["coordinate_frame"].item())
+                     if "coordinate_frame" in data.files else "image_y_down_integer_cell")
         start_xy = np.asarray(meta["pair"]["start_xy_m"], dtype=np.float64)
         goal_xy = np.asarray(meta["pair"]["goal_xy_m"], dtype=np.float64)
         reference = np.asarray(data["raw_path_xy"], dtype=np.float64)
@@ -181,7 +187,11 @@ def _process(directory: str) -> dict:
             if worst_here > 1e-6:
                 reason = f"halfspace_violation {worst_here:.2e} at margin {attempt_margin}"
                 continue
-            _, n_bad = segment_collisions(blocked, candidate, resolution)
+            candidate_image = (
+                candidate if frame == "image_y_down_integer_cell"
+                else physical_to_image_xy(candidate, resolution, blocked.shape[0])
+            )
+            _, n_bad = segment_collisions(blocked, candidate_image, resolution)
             if n_bad:
                 reason = f"collisions {n_bad} at margin {attempt_margin}"
                 continue
@@ -206,17 +216,20 @@ def _process(directory: str) -> dict:
 
         payload = {
             key: data[key] for key in data.files
-            if key not in ("region_A", "region_b", "region_center", "trajectory_xy", "gauge")
+            if key not in ("region_A", "region_b", "region_center",
+                           "trajectory_xy", "gauge", "coordinate_frame")
         }
         np.savez_compressed(
             directory / "sample.npz",
             **payload,
+            coordinate_frame=np.array(frame),
             region_A=region_A.astype(np.float32),
             region_b=region_b.astype(np.float32),
             region_center=centres.astype(np.float32),
             trajectory_xy=trajectory.astype(np.float32),
             gauge=g.astype(np.float32),
         )
+        meta["coordinate_frame"] = frame
         meta["gauge_margin"] = {"fraction": float(chosen), "gauge_max": float(g.max()),
                                 "gauge_mean": float(g.mean())}
         meta["postprocess"] = {"reference": "raw_path_xy",

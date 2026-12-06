@@ -14,7 +14,12 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .config import PilotConfig
-from .coords import arc_length_resample, cells_to_xy
+from .coords import (
+    arc_length_resample,
+    cells_to_xy,
+    image_halfspaces_to_physical,
+    image_to_physical_xy,
+)
 from .endpoints import EndpointPair, sample_pairs
 from .maps import MazeMap, select_maps
 from .optimize import OptimizationResult, optimize_trajectory
@@ -194,8 +199,12 @@ class PilotPipeline:
                 return
 
             stage = "validation"
+            # The exported training target is the QP station output, so validate that
+            # exact array: exact raster collision on every segment and containment in
+            # every station half-space.  Validating the arc-resampled ``gt`` instead
+            # (the old behaviour) proved nothing about the file on disk.
             validation = validate_sample(
-                trajectory=gt,
+                trajectory=opt.trajectory,
                 regions=regions,
                 region_report=region_report,
                 continuity=continuity,
@@ -207,9 +216,6 @@ class PilotPipeline:
                 num_points=n,
                 ellipse_clear=ellipse_clear,
                 repair_attempts=repairs,
-                qp_trajectory=opt.trajectory,
-                # The exported GT is already the arc-length resampled geometry; check 8
-                # must verify that geometry, not resample it a second time.
                 resample_check=False,
             )
             if not validation.ok:
@@ -221,7 +227,7 @@ class PilotPipeline:
 
             self._save_sample(
                 sample_id, maze, pair, path, raw_xy, chain, regions, region_report,
-                continuity, opt, validation, repairs, repair_indices,
+                continuity, opt, validation, repairs, repair_indices, ellipse_clear,
             )
         except AdapterError:
             raise
@@ -318,42 +324,63 @@ class PilotPipeline:
 
     # -- outputs ---------------------------------------------------------
     def _save_sample(self, sample_id, maze, pair, path, raw_xy, chain, regions, region_report,
-                     continuity, opt, validation, repairs, repair_indices) -> None:
+                     continuity, opt, validation, repairs, repair_indices, ellipse_clear=None) -> None:
         out = self.cfg.output_dir / "samples" / sample_id
         out.mkdir(parents=True, exist_ok=True)
+        res = maze.resolution_m
+        height = maze.height
         raw_len = float(path.length_m)
         opt_len = float(np.linalg.norm(np.diff(opt.trajectory, axis=0), axis=1).sum())
+
+        # Internal computation stays in the image frame (adapter, exact cell traversal,
+        # QP all use it).  Everything written for the network is converted once here,
+        # including the half-space normals and offsets; flipping only the trajectory
+        # would leave the map tokens and corridors in the other frame.
+        raw_physical = image_to_physical_xy(raw_xy, res, height).astype(np.float32)
+        trajectory_physical = image_to_physical_xy(opt.trajectory, res, height).astype(np.float32)
+        centres_physical = image_to_physical_xy(chain.centres, res, height).astype(np.float32)
+        start_goal_image = np.stack([pair.start_xy, pair.goal_xy])
+        start_goal_physical = image_to_physical_xy(start_goal_image, res, height).astype(np.float32)
+        A_physical, b_physical = image_halfspaces_to_physical(regions.A, regions.b, res, height)
+        theta_physical = (-chain.theta).astype(np.float32)
+        ellipse_clear = np.ones(len(chain), dtype=bool) if ellipse_clear is None else ellipse_clear
+        clear_fraction = float(np.mean(ellipse_clear)) if len(ellipse_clear) else float("nan")
+        frame = "physical_y_up_pixel_centre"
         np.savez_compressed(
             out / "sample.npz",
-            raw_path_xy=raw_xy.astype(np.float32),
-            resampled_path_xy=raw_xy.astype(np.float32),
-            trajectory_xy=opt.trajectory.astype(np.float32),
-            ellipse_centres=chain.centres.astype(np.float32),
+            raw_path_xy=raw_physical,
+            resampled_path_xy=raw_physical,
+            trajectory_xy=trajectory_physical,
+            ellipse_centres=centres_physical,
             ellipse_a=chain.a.astype(np.float32),
             ellipse_b=chain.b.astype(np.float32),
-            ellipse_theta=chain.theta.astype(np.float32),
-            region_A=regions.A.astype(np.float32),
-            region_b=regions.b.astype(np.float32),
+            ellipse_theta=theta_physical,
+            region_A=A_physical.astype(np.float32),
+            region_b=b_physical.astype(np.float32),
             region_n_planes=regions.n_planes.astype(np.int16),
-            start_xy=pair.start_xy.astype(np.float32),
-            goal_xy=pair.goal_xy.astype(np.float32),
+            start_xy=start_goal_physical[0],
+            goal_xy=start_goal_physical[1],
             occupancy=maze.grid.astype(np.uint8),
+            coordinate_frame=np.array(frame),
         )
         for name in ("raw_path", "resampled_path", "ellipses", "polytopes", "optimized_trajectory"):
             np.savez_compressed(
                 out / f"{name}.npz",
                 **{
-                    "raw_path": {"raw_path_xy": raw_xy},
-                    "resampled_path": {"resampled_path_xy": raw_xy},
-                    "ellipses": {"ellipse_centres": chain.centres, "ellipse_a": chain.a,
-                                 "ellipse_b": chain.b, "ellipse_theta": chain.theta},
-                    "polytopes": {"region_A": regions.A, "region_b": regions.b,
+                    "raw_path": {"raw_path_xy": raw_physical},
+                    "resampled_path": {"resampled_path_xy": raw_physical},
+                    "ellipses": {"ellipse_centres": centres_physical, "ellipse_a": chain.a,
+                                 "ellipse_b": chain.b, "ellipse_theta": theta_physical},
+                    "polytopes": {"region_A": A_physical, "region_b": b_physical,
                                   "region_n_planes": regions.n_planes},
-                    "optimized_trajectory": {"trajectory_xy": opt.trajectory},
-                }[name]
+                    "optimized_trajectory": {"trajectory_xy": trajectory_physical},
+                }[name],
+                coordinate_frame=np.array(frame),
             )
         metadata = {
             "sample_id": sample_id,
+            "coordinate_frame": frame,
+            "trajectory_source": "qp_optimised_stations",
             "map": maze.to_dict(),
             "pair": pair.to_dict(),
             "path": {
@@ -368,7 +395,8 @@ class PilotPipeline:
                 "count": len(chain),
                 "a_median_m": float(np.median(chain.a)),
                 "b_median_m": float(np.median(chain.b)),
-                "all_obstacle_free": True,
+                "all_obstacle_free": bool(np.all(ellipse_clear)),
+                "clear_fraction": clear_fraction,
             },
             "regions": {
                 "count": len(regions),
@@ -407,7 +435,7 @@ class PilotPipeline:
                 grid_size=maze.source_size, resolution_m=maze.resolution_m,
                 pair_id=pair.pair_id, variant=int(path.variant), stratum=pair.stratum,
                 raw_length_m=raw_len, optimized_length_m=opt_len, n_ellipses=len(chain),
-                ellipse_clear_fraction=1.0, region_ok=bool(region_report["ok"]),
+                ellipse_clear_fraction=clear_fraction, region_ok=bool(region_report["ok"]),
                 continuity_failures=int(continuity["n_failed"]), repairs=int(repairs),
                 opt_status=str(opt.status), opt_solver=str(opt.solver), opt_time_s=float(opt.time_s),
                 max_violation_m=float(opt.max_violation_m), validation_ok=True,

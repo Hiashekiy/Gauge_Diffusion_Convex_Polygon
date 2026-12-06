@@ -25,9 +25,11 @@ from gauge_trajectory_diffusion.data.maze_samples import (  # noqa: E402
     sample_arrays,
     scan_samples,
 )
+from maze_pilot.coords import physical_to_image_xy  # noqa: E402
 from gauge_trajectory_diffusion.diffusion.gauge_schedule import build_schedule  # noqa: E402
 from gauge_trajectory_diffusion.diffusion.process import LossConfig, TrajectoryDiffusionProcess  # noqa: E402
 from gauge_trajectory_diffusion.diffusion.sample import (  # noqa: E402
+    RewrapError,
     SamplingError,
     sample,
     sample_time_varying,
@@ -49,8 +51,21 @@ def build_process(state: dict, target_mode: str = "static") -> TrajectoryDiffusi
     diffusion = GaussianDiffusion(num_timesteps=int(state["diffusion"]["num_timesteps"]),
                                   schedule=str(state["diffusion"]["schedule"]),
                                   abar_min=float(state["diffusion"]["abar_min"]))
-    schedule = build_schedule(diffusion, scalers["schedule"]["lambda_max"],
-                              diagnostics={"source": "checkpoint"})
+    schedule_record = scalers["schedule"]
+    # The training script saves lambda_max and gamma together.  Dropping gamma here
+    # silently rebuilds a different Gauge family (default 1.0) and invalidates every
+    # sampled metric, so restore it explicitly and keep the value in the diagnostics.
+    gamma = float(schedule_record.get("gamma", 1.0))
+    schedule = build_schedule(
+        diffusion,
+        float(schedule_record["lambda_max"]),
+        gamma=gamma,
+        diagnostics={
+            "source": "checkpoint",
+            "gamma": gamma,
+            "lambda_max": float(schedule_record["lambda_max"]),
+        },
+    )
     latent = CoordScaler(np.asarray(scalers["latent"]["mean"], np.float32),
                          np.asarray(scalers["latent"]["std"], np.float32))
     gauge = CoordScaler(np.asarray(scalers["gauge_input"]["mean"], np.float32),
@@ -60,6 +75,26 @@ def build_process(state: dict, target_mode: str = "static") -> TrajectoryDiffusi
     )
 
 
+def mean_curvature_per_m(trajectory: np.ndarray) -> float:
+    """Mean turning angle per unit arc length, in 1/m.
+
+    The discrete second difference is a displacement (metres), not a curvature, so it
+    is reported separately.  This estimator uses the angle between adjacent chords
+    divided by the mean chord length and therefore has the right units for comparing
+    paths with different station spacing.
+    """
+    step = np.diff(np.asarray(trajectory, dtype=np.float64), axis=0)
+    if len(step) < 2:
+        return 0.0
+    step_len = np.linalg.norm(step, axis=1)
+    cross = step[:-1, 0] * step[1:, 1] - step[:-1, 1] * step[1:, 0]
+    dot = (step[:-1] * step[1:]).sum(axis=1)
+    turning = np.abs(np.arctan2(cross, dot))
+    chord = 0.5 * (step_len[:-1] + step_len[1:])
+    good = chord > 1e-9
+    return float((turning[good] / chord[good]).mean()) if bool(good.any()) else 0.0
+
+
 def metrics(trajectory: np.ndarray, gt: np.ndarray, occupancy: np.ndarray, polys, resolution: float,
             start_goal: np.ndarray) -> dict:
     from maze_pilot.validate import segment_collisions
@@ -67,19 +102,34 @@ def metrics(trajectory: np.ndarray, gt: np.ndarray, occupancy: np.ndarray, polys
     displacement = np.linalg.norm(trajectory - gt, axis=1)
     with torch.no_grad():
         g = gauge_values(torch.as_tensor(trajectory, dtype=torch.float32)[None], polys).numpy()[0]
-    _, colliding = segment_collisions(occupancy.astype(bool), trajectory, resolution)
+    # ``trajectory`` is in the physical y-up frame, but the occupancy raster and
+    # ``segment_collisions`` use the image frame.  Convert before the raster lookup or
+    # every collision statistic is sampled at the vertically mirrored position.
+    image_trajectory = physical_to_image_xy(
+        trajectory, resolution, int(occupancy.shape[0])
+    )
+    _, colliding = segment_collisions(occupancy.astype(bool), image_trajectory, resolution)
+    # The old "curvature" was the mean magnitude of the discrete second difference,
+    # which has units of metres.  Keep it as a diagnostic under an honest name and
+    # report the geometric curvature (turning angle per unit arc length, 1/m).
+    second = trajectory[2:] - 2.0 * trajectory[1:-1] + trajectory[:-2]
+    mean_second_difference = float(np.linalg.norm(second, axis=1).mean())
+    mean_curvature = mean_curvature_per_m(trajectory)
     return {
         "rmse_m": float(np.sqrt(np.mean(displacement ** 2))),
         "mean_error_m": float(displacement.mean()),
         "max_error_m": float(displacement.max()),
         "gauge_max": float(g.max()),
         "gauge_violation_rate": float(np.mean(g > 1.0 + 1e-4)),
+        # Gauge violation is a property of the final F_{P,1} map, not independent
+        # evidence of environment safety; colliding_segments is that evidence.
+        "gauge_violation_is_independent": False,
         "colliding_segments": int(colliding),
         "start_error_m": float(np.linalg.norm(trajectory[0] - start_goal[0])),
         "goal_error_m": float(np.linalg.norm(trajectory[-1] - start_goal[1])),
         "length_m": float(np.linalg.norm(np.diff(trajectory, axis=0), axis=1).sum()),
-        "mean_curvature_m": float(np.linalg.norm(trajectory[2:] - 2 * trajectory[1:-1]
-                                                 + trajectory[:-2], axis=1).mean()),
+        "mean_second_difference_m": mean_second_difference,
+        "mean_curvature_per_m": mean_curvature,
     }
 
 
@@ -90,10 +140,16 @@ def render(path: Path, items: list, predictions: list) -> None:
     axes = np.atleast_1d(axes).ravel()
     for ax, item, pred in zip(axes, items, predictions):
         occupancy = item["occupancy"]
-        ax.imshow(occupancy, cmap="gray_r", interpolation="nearest")
-        gt = item["trajectory"] / item["resolution_m"]
+        height, width = occupancy.shape
+        res = item["resolution_m"]
+        # Physical y-up frame: row 0 is the top of the image and y grows upward.
+        # ``imshow(origin="upper")`` maps row 0 to y = height*r, so trajectories are
+        # plotted directly in metres instead of being divided by the resolution.
+        ax.imshow(occupancy, cmap="gray_r", interpolation="nearest", origin="upper",
+                  extent=(0.0, width * res, 0.0, height * res))
+        gt = item["trajectory"]
         ax.plot(gt[:, 0], gt[:, 1], color="#1f77b4", lw=1.6, label="ground truth")
-        q = pred / item["resolution_m"]
+        q = pred
         ax.plot(q[:, 0], q[:, 1], color="#d62728", lw=1.6, label="prediction")
         ax.set_title(f"{item['map_id']}", fontsize=8)
         ax.set_xticks([])
@@ -129,11 +185,14 @@ def main(argv=None) -> int:
     parser.add_argument("--n", type=int, default=32)
     parser.add_argument("--ddim-steps", type=int, default=50)
     parser.add_argument("--seed", type=int, default=7)
-    parser.add_argument("--target-mode", default="static", choices=("static", "time_varying"))
+    parser.add_argument("--target-mode", default=None, choices=("static", "time_varying"),
+                        help="defaults to the mode recorded in the checkpoint")
     parser.add_argument("--out", default=str(ROOT / "outputs" / "trajectory_training" / "eval"))
     args = parser.parse_args(argv)
 
     state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    if args.target_mode is None:
+        args.target_mode = str(state.get("target_mode", "static"))
     import inspect
 
     ctor = inspect.signature(MapConditionedTrajectoryModel.__init__).parameters
@@ -163,6 +222,7 @@ def main(argv=None) -> int:
         batch = collate_maze_samples([sample_arrays(sample_data)])
         generator = torch.Generator(device="cpu").manual_seed(args.seed)
         restored = True
+        restore_attempted = True
         sampler = (lambda **kw: sample_time_varying(
             model, process, batch, batch.polys(), steps=args.ddim_steps,
             generator=generator, **kw)) if args.target_mode == "time_varying" else (
@@ -170,12 +230,43 @@ def main(argv=None) -> int:
                                 eta=0.0, generator=generator, **kw))
         try:
             result = sampler()
+        except RewrapError as exc:
+            print(f"  re-wrap failed, sample rejected: {exc}", flush=True)
+            records.append({
+                "sample": directory.name, "map": sample_data.map_id,
+                "status": "rejected", "reason": str(exc),
+            })
+            continue
         except SamplingError as exc:
             restored = False
             print(f"  endpoint restore failed ({exc}); sampling without endpoint restore", flush=True)
-            result = sampler(restore_endpoints=False)
+            try:
+                result = sampler(restore_endpoints=False)
+            except RewrapError as inner:
+                print(f"  re-wrap failed without endpoint restore, sample rejected: {inner}", flush=True)
+                records.append({
+                    "sample": directory.name, "map": sample_data.map_id,
+                    "status": "rejected", "reason": str(inner),
+                })
+                continue
+            except SamplingError as inner:
+                print(f"  sampling failed without endpoint restore, sample rejected: {inner}", flush=True)
+                records.append({
+                    "sample": directory.name, "map": sample_data.map_id,
+                    "status": "rejected", "reason": str(inner),
+                })
+                continue
         trajectory = result.trajectory[0].detach().cpu().numpy()
-        row = {"sample": directory.name, "map": sample_data.map_id, "endpoint_restored": restored}
+        row = {
+            "sample": directory.name, "map": sample_data.map_id,
+            "status": "ok",
+            "endpoint_restore_attempted": restore_attempted,
+            "endpoint_restored": restored,
+            "endpoint_restore_fallback": not restored,
+        }
+        if getattr(result, "rewrap_failures", None) is not None:
+            row["rewrap_failures"] = int(result.rewrap_failures.sum())
+            row["rewrap_recoveries"] = int(result.rewrap_recoveries.sum())
         row.update(metrics(trajectory, sample_data.trajectory, sample_data.occupancy,
                            batch.polys(), sample_data.resolution_m, sample_data.start_goal))
         records.append(row)
@@ -189,12 +280,29 @@ def main(argv=None) -> int:
     (out / f"{args.split}_metrics.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
     if items:
         render(out / f"{args.split}_samples.png", items, predictions)
+    ok_records = [r for r in records if r.get("status") == "ok"]
     keys = ["rmse_m", "mean_error_m", "max_error_m", "gauge_max", "gauge_violation_rate",
-            "colliding_segments", "start_error_m", "goal_error_m", "mean_curvature_m"]
-    summary = {key: float(np.mean([r[key] for r in records])) for key in keys} if records else {}
-    if records:
-        summary["collision_free_rate"] = float(np.mean([r["colliding_segments"] == 0 for r in records]))
-        summary["n"] = len(records)
+            "colliding_segments", "start_error_m", "goal_error_m",
+            "mean_second_difference_m", "mean_curvature_per_m"]
+    summary = (
+        {key: float(np.mean([r[key] for r in ok_records])) for key in keys}
+        if ok_records else {}
+    )
+    if ok_records:
+        summary["collision_free_rate"] = float(np.mean([r["colliding_segments"] == 0 for r in ok_records]))
+        summary["endpoint_restore_success_rate"] = float(
+            np.mean([bool(r["endpoint_restored"]) for r in ok_records])
+        )
+        summary["endpoint_restore_fallback_count"] = int(
+            sum(bool(r["endpoint_restore_fallback"]) for r in ok_records)
+        )
+    summary["n"] = len(records)
+    summary["n_ok"] = len(ok_records)
+    summary["n_rejected"] = len(records) - len(ok_records)
+    summary["gamma"] = float(process.schedule.gamma)
+    summary["lambda_max"] = float(process.schedule.lambda_max)
+    summary["target_mode"] = str(args.target_mode)
+    summary["ddim_steps"] = int(args.ddim_steps)
     (out / f"{args.split}_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2), flush=True)
     return 0

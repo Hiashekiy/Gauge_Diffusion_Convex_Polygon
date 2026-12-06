@@ -99,6 +99,18 @@ class PointwisePolygons:
             mask=self.mask.to(device=device),
         )
 
+    def subset(self, index: int) -> "PointwisePolygons":
+        """A batch-1 view of one sample, used for per-sample numerical repairs."""
+        index = int(index)
+        if not 0 <= index < self.batch:
+            raise IndexError(f"sample index {index} out of range for batch {self.batch}")
+        return PointwisePolygons(
+            centers=self.centers[index:index + 1],
+            normals=self.normals[index:index + 1],
+            distances=self.distances[index:index + 1],
+            mask=self.mask[index:index + 1],
+        )
+
     def expand(self, batch: int) -> "PointwisePolygons":
         """Broadcast a batch-1 polygon set to ``batch`` samples (shares the tensors).
 

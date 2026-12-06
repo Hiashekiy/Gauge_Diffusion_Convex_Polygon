@@ -1,16 +1,21 @@
 """Coordinate conventions for the maze pilot.
 
-One convention, checked in one place:
+Two frames, each with one definition here:
 
-* a cell ``(row, col)`` in the maze JSON / occupancy array has its centre at the
-  metric point ``(x, y) = (col * resolution, row * resolution)``;
-* arrays are indexed ``[y, x]`` (numpy) and ``grid[row][col]`` (JSON);
-* the maze JSON stores ``start``/``goal`` as ``[x, y]`` cell indices, so they must
-  be swapped before indexing ``grid[y][x]``.
+* the **image frame** indexes the occupancy array directly.  Cell ``(row, col)`` has
+  its origin at ``(col * resolution, row * resolution)`` and row grows downwards.
+  The PSE adapter and the exact cell traversal work in this frame, because that is
+  what the rasterised training data uses;
+* the **physical frame** is the one the trajectory network sees.  Cell ``(row, col)``
+  is centred at ``(x, y) = ((col + 0.5) * resolution, (height - row - 0.5) *
+  resolution)`` and y grows upwards.  This is exactly :class:`MapGeometry` with
+  ``origin_x = origin_y = 0``.
 
-Flipping either axis, swapping x/y, or treating a point as being in the cell whose
-corner it is nearest to, silently corrupts every downstream artefact, so all
-conversions go through this module and are asserted by the test-suite.
+Exported datasets use the physical frame.  The conversion is a translation plus a
+reflection of y, so half-spaces must transform their normals and offsets as well as
+their boundary points.  ``image_to_physical_xy`` and
+``image_halfspaces_to_physical`` are the only supported crossings; flipping only a
+trajectory silently leaves the map tokens and the convex corridors in another frame.
 """
 
 from __future__ import annotations
@@ -34,7 +39,7 @@ def grid_shape(grid: np.ndarray) -> Tuple[int, int]:
 
 
 def cell_to_xy(row: float, col: float, resolution: float, origin_xy=(0.0, 0.0)) -> Tuple[float, float]:
-    """Metric centre of cell ``(row, col)``."""
+    """Image-frame coordinate of cell ``(row, col)``'s top-left reference point."""
 
     if resolution <= 0:
         raise CoordinateError(f"resolution must be positive, got {resolution!r}")
@@ -42,10 +47,10 @@ def cell_to_xy(row: float, col: float, resolution: float, origin_xy=(0.0, 0.0)) 
 
 
 def xy_to_cell(x: float, y: float, resolution: float, origin_xy=(0.0, 0.0)) -> Tuple[int, int]:
-    """``(row, col)`` of the cell that contains metric point ``(x, y)``.
+    """``(row, col)`` of the cell that contains an image-frame point ``(x, y)``.
 
-    Cells span ``[i - 0.5, i + 0.5) * resolution`` so ``round`` is the containing
-    cell, matching ``supercover_ray_cast`` in the ellipse package.
+    Image-frame cells span ``[i - 0.5, i + 0.5) * resolution`` so ``round`` is the
+    containing cell, matching ``supercover_ray_cast`` in the ellipse package.
     """
 
     if resolution <= 0:
@@ -56,7 +61,7 @@ def xy_to_cell(x: float, y: float, resolution: float, origin_xy=(0.0, 0.0)) -> T
 
 
 def cells_to_xy(cells: Iterable[Sequence[float]], resolution: float) -> np.ndarray:
-    """``(N, 2)`` array of ``[row, col]`` cell indices -> ``(N, 2)`` metric ``[x, y]``."""
+    """``(N, 2)`` ``[row, col]`` -> ``(N, 2)`` image-frame ``[x, y]``."""
 
     arr = np.asarray(list(cells), dtype=np.float64)
     if arr.ndim != 2 or arr.shape[1] != 2:
@@ -88,6 +93,85 @@ def maze_start_goal_to_metric(start_xy: Sequence[int], goal_xy: Sequence[int], r
         [float(goal_xy[0]) * resolution, float(goal_xy[1]) * resolution], dtype=np.float64
     )
     return start, goal
+
+
+def image_to_physical_xy(points, resolution: float, height: int) -> np.ndarray:
+    """Map image-frame ``[x, y]`` points to the physical y-up pixel-centre frame."""
+
+    arr = np.asarray(points, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 2:
+        raise CoordinateError(f"points must be (N, 2), got shape {arr.shape}")
+    if resolution <= 0:
+        raise CoordinateError(f"resolution must be positive, got {resolution!r}")
+    if int(height) <= 0:
+        raise CoordinateError(f"height must be positive, got {height!r}")
+    out = np.empty_like(arr)
+    out[:, 0] = arr[:, 0] + 0.5 * resolution
+    out[:, 1] = (float(height) - 0.5) * resolution - arr[:, 1]
+    return out
+
+
+def physical_to_image_xy(points, resolution: float, height: int) -> np.ndarray:
+    """Inverse of :func:`image_to_physical_xy`; used to read legacy exports."""
+
+    arr = np.asarray(points, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 2:
+        raise CoordinateError(f"points must be (N, 2), got shape {arr.shape}")
+    if resolution <= 0:
+        raise CoordinateError(f"resolution must be positive, got {resolution!r}")
+    if int(height) <= 0:
+        raise CoordinateError(f"height must be positive, got {height!r}")
+    out = np.empty_like(arr)
+    out[:, 0] = arr[:, 0] - 0.5 * resolution
+    out[:, 1] = (float(height) - 0.5) * resolution - arr[:, 1]
+    return out
+
+
+def image_halfspaces_to_physical(A, b, resolution: float, height: int):
+    """Transform ``A x <= b`` from the image frame to the physical frame.
+
+    ``A`` is ``(..., 2)`` and ``b`` is ``(...)``.  A point reflection changes the
+    normal to ``(A_x, -A_y)``; substituting the translation into the offset gives
+    ``b' = b + n' . t`` with ``t = (0.5 r, (height - 0.5) r)``.
+    """
+
+    normals = np.asarray(A, dtype=np.float64)
+    offsets = np.asarray(b, dtype=np.float64)
+    if normals.shape[-1] != 2:
+        raise CoordinateError(f"half-space normals must end in 2, got {normals.shape}")
+    if offsets.shape != normals.shape[:-1]:
+        raise CoordinateError(
+            f"half-space offsets {offsets.shape} do not match normals {normals.shape[:-1]}"
+        )
+    if resolution <= 0 or int(height) <= 0:
+        raise CoordinateError("resolution and height must be positive")
+    t = np.array([0.5 * resolution, (float(height) - 0.5) * resolution])
+    new_normals = normals.copy()
+    new_normals[..., 1] *= -1.0
+    new_offsets = offsets + np.einsum("...c,c->...", new_normals, t)
+    return new_normals, new_offsets
+
+
+def physical_halfspaces_to_image(A, b, resolution: float, height: int):
+    """Inverse of :func:`image_halfspaces_to_physical`."""
+
+    normals = np.asarray(A, dtype=np.float64)
+    offsets = np.asarray(b, dtype=np.float64)
+    if normals.shape[-1] != 2 or offsets.shape != normals.shape[:-1]:
+        raise CoordinateError("half-space arrays must have shapes (..., 2) and (...)")
+    t = np.array([0.5 * resolution, (float(height) - 0.5) * resolution])
+    new_normals = normals.copy()
+    new_normals[..., 1] *= -1.0
+    # The inverse subtracts n' . t (the physical normal dotted with the translation),
+    # not the already-reflected image normal.
+    new_offsets = offsets - np.einsum("...c,c->...", normals, t)
+    return new_normals, new_offsets
+
+
+def physical_extent(width: int, height: int, resolution: float):
+    """``(xmin, ymin, xmax, ymax)`` of the physical pixel-centre frame."""
+
+    return (0.0, 0.0, float(width) * resolution, float(height) * resolution)
 
 
 def assert_point_in_cell(point_xy: Sequence[float], cell: Sequence[int], resolution: float) -> None:

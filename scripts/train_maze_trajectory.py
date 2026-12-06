@@ -28,7 +28,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from gauge_polygon_star.diffusion.gaussian_diffusion import GaussianDiffusion  # noqa: E402
-from gauge_trajectory_diffusion.data.maze_dataset import MazeTrajectoryDataset  # noqa: E402
+from gauge_trajectory_diffusion.data.maze_dataset import (  # noqa: E402
+    MazeTrajectoryDataset,
+    ResolutionBucketBatchSampler,
+)
 from gauge_trajectory_diffusion.data.maze_samples import (  # noqa: E402
     collate_maze_samples,
     load_sample,
@@ -88,7 +91,8 @@ def load_config(path: Path) -> dict:
     return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
 
 
-def _checkpoint(model, cfg, latent_scaler, gauge_scaler, schedule, seed, epoch, step, val_loss):
+def _checkpoint(model, cfg, latent_scaler, gauge_scaler, schedule, seed, epoch, step, val_loss,
+                target_mode: str = "static"):
     """Self-contained checkpoint: enough to rebuild the model and both scalers."""
 
     return {
@@ -106,6 +110,7 @@ def _checkpoint(model, cfg, latent_scaler, gauge_scaler, schedule, seed, epoch, 
             "schedule": {"lambda_max": float(schedule.lambda_max),
                          "gamma": float(schedule.gamma)},
         },
+        "target_mode": str(target_mode),
         "seed": int(seed),
         "epoch": int(epoch),
         "step": int(step),
@@ -126,8 +131,15 @@ def build_model(cfg: dict) -> MapConditionedTrajectoryModel:
 
 
 def prepare_scalers(dirs, diffusion, device, max_fit: int = 768, seed: int = 20261205,
-                    gamma: float = 1.0):
-    """Fit both scalers and the schedule on a training subset (never on val/test)."""
+                    gamma: float = 1.0, target_mode: str = "static"):
+    """Fit both scalers and the schedule on a training subset (never on val/test).
+
+    In time-varying mode the denoiser sees ``x_t = F(z_t, lambda_t)`` where
+    ``z_t`` is built from ``Z_0^(t) = F^{-1}(X_GT, lambda_t)``, so the gauge-input
+    scaler is fitted on that same target distribution.  The latent scaler and the
+    ``lambda_max`` calibration stay on the static ``Z_0``; changing them would move
+    the schedule that defines the time-varying targets in the first place.
+    """
 
     from gauge_trajectory_diffusion.geometry.pointwise_gauge import inverse
 
@@ -148,11 +160,15 @@ def prepare_scalers(dirs, diffusion, device, max_fit: int = 768, seed: int = 202
         gamma=float(gamma) if gamma is not None else 1.0,
         diagnostics=diag,
     )
+    time_varying = str(target_mode) == "time_varying"
     gauge_scaler, gdiag = fit_gauge_input_scaler(
-        diffusion, schedule, latent_scaler, z0, full.polys(), timesteps=32
+        diffusion, schedule, latent_scaler, z0, full.polys(), timesteps=32,
+        time_varying=time_varying, trajectory_gt=full.trajectory_gt,
     )
     return latent_scaler, gauge_scaler, schedule, {
         "lambda_max": float(lambda_max),
+        "gamma": float(schedule.gamma),
+        "target_mode": str(target_mode),
         "calibration": diag,
         "gauge_input": gdiag,
         "num_fit_samples": len(items),
@@ -279,8 +295,12 @@ def main(argv=None) -> int:
                                   abar_min=float(cfg["diffusion"]["alpha_bar_min"]),
                                   device=str(device))
     started = time.time()
+    target_mode = str(
+        getattr(args, "target_mode", None) or cfg.get("loss", {}).get("target_mode", "static")
+    )
     latent_scaler, gauge_scaler, schedule, scaler_diag = prepare_scalers(
-        train_dirs, diffusion, device, seed=args.seed, gamma=float(args.gamma or 1.0)
+        train_dirs, diffusion, device, seed=args.seed, gamma=float(args.gamma or 1.0),
+        target_mode=target_mode,
     )
     print(f"scalers fitted in {time.time() - started:.1f}s; "
           f"lambda_max={scaler_diag['lambda_max']:.1f}", flush=True)
@@ -310,10 +330,19 @@ def main(argv=None) -> int:
               flush=True)
         val_dirs = train_dirs[: max(2, min(args.n_samples, len(train_dirs)))]
     val_ds = MazeTrajectoryDataset(val_dirs)
-    loader_kwargs = dict(batch_size=args.batch_size, collate_fn=collate_maze_samples,
+    loader_kwargs = dict(collate_fn=collate_maze_samples,
                          num_workers=args.workers, pin_memory=device.type == "cuda")
-    train_loader = DataLoader(train_ds, shuffle=True, drop_last=True, **loader_kwargs)
-    val_loader = DataLoader(val_ds, shuffle=False, drop_last=False, **loader_kwargs)
+    # Map sizes cannot be mixed inside one batch: collate stacks the occupancy/SDF
+    # tensors.  Bucket the sampler by (height, width, resolution) instead of silently
+    # crashing as soon as 128/256/512 are enabled together.
+    train_sampler = ResolutionBucketBatchSampler(
+        train_dirs, args.batch_size, shuffle=True, drop_last=True, seed=args.seed
+    )
+    val_sampler = ResolutionBucketBatchSampler(
+        val_dirs, args.batch_size, shuffle=False, drop_last=False, seed=args.seed
+    )
+    train_loader = DataLoader(train_ds, batch_sampler=train_sampler, **loader_kwargs)
+    val_loader = DataLoader(val_ds, batch_sampler=val_sampler, **loader_kwargs)
 
     fixed_val = next(iter(val_loader)).to(device)
     sample_pool = val_ds.directories[: max(1, args.n_samples)]
@@ -367,10 +396,12 @@ def main(argv=None) -> int:
             if row["val"]["loss"] < best:
                 best = row["val"]["loss"]
                 torch.save(_checkpoint(trainer.model, cfg, latent_scaler, gauge_scaler,
-                                       schedule, args.seed, epoch, step, best),
+                                       schedule, args.seed, epoch, step, best,
+                                       target_mode=target_mode),
                            out / "best.pt")
         torch.save(_checkpoint(trainer.model, cfg, latent_scaler, gauge_scaler,
-                               schedule, args.seed, epoch, step, best), out / "last.pt")
+                               schedule, args.seed, epoch, step, best,
+                               target_mode=target_mode), out / "last.pt")
         if args.max_steps and step >= args.max_steps:
             print("max steps reached", flush=True)
             break

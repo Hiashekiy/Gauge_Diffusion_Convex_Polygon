@@ -23,6 +23,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .coords import image_to_physical_xy
 from .config import PilotConfig
 from .maps import MazeMap
 from .search import SearchError, astar, cell_overlap, path_length_m
@@ -45,14 +46,23 @@ class EndpointPair:
     detour_ratio: float
     straight_distance_m: float
     shortest_length_m: float
+    map_height: int = 0
 
     def to_dict(self) -> Dict[str, object]:
+        if self.map_height > 0:
+            # The attributes stay in the image frame for the pipeline; the exported
+            # record is in the physical frame the network consumes.
+            start = image_to_physical_xy(self.start_xy[None], self.resolution_m, self.map_height)[0]
+            goal = image_to_physical_xy(self.goal_xy[None], self.resolution_m, self.map_height)[0]
+        else:
+            start, goal = self.start_xy, self.goal_xy
         return {
             "pair_id": self.pair_id,
             "start_cell_xy": [int(self.start_cell[0]), int(self.start_cell[1])],
             "goal_cell_xy": [int(self.goal_cell[0]), int(self.goal_cell[1])],
-            "start_xy_m": [float(v) for v in self.start_xy],
-            "goal_xy_m": [float(v) for v in self.goal_xy],
+            "start_xy_m": [float(v) for v in start],
+            "goal_xy_m": [float(v) for v in goal],
+            "coordinate_frame": "physical_y_up_pixel_centre" if self.map_height > 0 else "image_y_down",
             "stratum": self.stratum,
             "detour_ratio": float(self.detour_ratio),
             "straight_distance_m": float(self.straight_distance_m),
@@ -93,6 +103,7 @@ def _describe(maze: MazeMap, cfg: PilotConfig, start_cell, goal_cell, pair_id: s
         detour_ratio=float(ratio),
         straight_distance_m=straight,
         shortest_length_m=float(length),
+        map_height=maze.height,
     )
 
 

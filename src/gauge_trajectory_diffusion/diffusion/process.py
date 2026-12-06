@@ -78,12 +78,13 @@ class LossConfig:
 def _second_difference_loss(x: torch.Tensor, mask: torch.Tensor | None,
                             weight: torch.Tensor | None = None,
                             delta: float = 1.0) -> torch.Tensor:
-    """Mean Huber curvature of the decoded trajectory, in metres.
+    """Weighted mean Huber second difference of the decoded trajectory, in metres.
 
-    Penalising the discrete curvature suppresses the boundary-hugging zigzags that
-    per-point half-space conditioning alone allows.  The Huber cap matters in the
-    time-varying frame: there the clean estimate is only defined up to
-    ``1/sqrt(abar_t)``, so a raw squared curvature at high noise would explode.
+    This is a stability penalty, not geometric curvature (which would be ``1/m``).
+    The Huber cap matters in the time-varying frame: the clean estimate is only
+    defined up to ``1/sqrt(abar_t)``, so a raw squared second difference at high
+    noise would explode.  Normalising by ``sum(weight)`` matches the other terms, so
+    changing the overall SNR scale no longer rescales this penalty relative to them.
     """
 
     if x.shape[1] < 3:
@@ -96,12 +97,16 @@ def _second_difference_loss(x: torch.Tensor, mask: torch.Tensor | None,
     )
     norm = torch.sqrt((second * second).sum(dim=-1) + 1e-12)
     values = torch.where(norm < delta, 0.5 * norm * norm, delta * (norm - 0.5 * delta))
-    if weight is not None:
-        w = weight[:, None] if weight.dim() == 1 else weight
-        values = values * w
     if not bool(valid.any()):
         return x.new_zeros(())
-    return values[valid].mean()
+    w = (
+        weight[:, None].expand_as(values)
+        if weight is not None and weight.dim() == 1
+        else weight if weight is not None else torch.ones_like(values)
+    )
+    numerator = (values * w * valid).sum()
+    denominator = (w * valid).sum().clamp_min(1e-12)
+    return numerator / denominator
 
 
 @dataclass
