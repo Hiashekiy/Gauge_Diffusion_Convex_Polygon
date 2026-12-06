@@ -65,6 +65,18 @@ def calibrate_lambda_max(
         raise ScheduleError("quantile must be in (0, 1)")
     if isinstance(q0_norm, np.ndarray):
         q0_norm = torch.as_tensor(q0_norm, dtype=torch.float32)
+
+    # Calibration is a statistic over a bounded subset; running it on the CPU keeps the
+    # random draw and the gauge evaluation on one device.
+    if isinstance(q0_norm, torch.Tensor):
+        q0_norm = q0_norm.detach().to("cpu", torch.float32)
+    if polygons.centers.device.type != "cpu":
+        polygons = PointwisePolygons(
+            centers=polygons.centers.cpu(),
+            normals=polygons.normals.cpu(),
+            distances=polygons.distances.cpu(),
+            mask=polygons.mask.cpu(),
+        )
     if q0_norm.dim() != 3 or q0_norm.shape[-1] != 2:
         raise ScheduleError(f"q0_norm must be (S, N, 2), got {tuple(q0_norm.shape)}")
     if q0_norm.shape[1] != polygons.points:

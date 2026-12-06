@@ -143,6 +143,12 @@ def sample(
             mask,
         )
 
+    if generator is not None and generator.device.type != torch.device(device).type:
+        # torch.randn rejects a CPU generator on a CUDA tensor, so derive a device-local
+        # generator with a seed drawn from the caller's one.
+        seed = int(torch.randint(0, 2 ** 31 - 1, (1,), generator=generator))
+        generator = torch.Generator(device=torch.device(device).type).manual_seed(seed)
+
     q0 = ddim_sample(
         denoise_fn,
         (batch.batch, batch.num_points, 2),

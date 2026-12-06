@@ -73,6 +73,14 @@ def fit_gauge_input_scaler(
         raise ScalerError(
             f"polygons have batch {polygons.batch}, expected 1 or {z0.shape[0]}"
         )
+
+    if polygons.centers.device.type != "cpu":
+        polygons = PointwisePolygons(
+            centers=polygons.centers.cpu(),
+            normals=polygons.normals.cpu(),
+            distances=polygons.distances.cpu(),
+            mask=polygons.mask.cpu(),
+        )
     if z0.shape[1] != polygons.points:
         raise ScalerError(
             f"Z_0 has {z0.shape[1]} points but the polygons have {polygons.points}"

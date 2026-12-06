@@ -1,0 +1,371 @@
+#!/usr/bin/env python
+"""Train the map-conditioned pointwise time-varying gauge trajectory diffusion model.
+
+    PYTHONPATH=src python scripts/train_maze_trajectory.py --data outputs/maze_dataset_full \
+        --out outputs/trajectory_training --epochs 1000 --batch-size 32 --device cuda
+
+The script fits both scalers and the gauge schedule on the training split only, then
+trains with the loss combination from ``configs/trajectory``.  Validation reports the
+epsilon loss plus decoded geometry: RMSE in metres, gauge violation rate, exact
+segment collisions and endpoint error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import torch
+import yaml
+from torch.utils.data import DataLoader
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from gauge_polygon_star.diffusion.gaussian_diffusion import GaussianDiffusion  # noqa: E402
+from gauge_trajectory_diffusion.data.maze_dataset import MazeTrajectoryDataset  # noqa: E402
+from gauge_trajectory_diffusion.data.maze_samples import (  # noqa: E402
+    collate_maze_samples,
+    load_sample,
+    map_level_split,
+    sample_arrays,
+    scan_samples,
+)
+from gauge_trajectory_diffusion.diffusion.gauge_schedule import (  # noqa: E402
+    build_schedule,
+    calibrate_lambda_max,
+)
+from gauge_trajectory_diffusion.diffusion.process import (  # noqa: E402
+    LossConfig,
+    TrajectoryDiffusionProcess,
+)
+from gauge_trajectory_diffusion.diffusion.sample import sample as ddim_sample_trajectory  # noqa: E402
+from gauge_trajectory_diffusion.diffusion.scalers import (  # noqa: E402
+    fit_gauge_input_scaler,
+    fit_latent_scaler,
+)
+from gauge_trajectory_diffusion.diffusion.train import TrainingConfig, TrajectoryTrainer  # noqa: E402
+from gauge_trajectory_diffusion.geometry.pointwise_gauge import gauge_values  # noqa: E402
+from gauge_trajectory_diffusion.models.model import MapConditionedTrajectoryModel  # noqa: E402
+
+DEFAULT_CONFIG = ROOT / "configs" / "trajectory" / "map_conditioned_pointwise_gauge.yaml"
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default=str(DEFAULT_CONFIG))
+    parser.add_argument("--data", default=str(ROOT / "outputs" / "maze_dataset_full"))
+    parser.add_argument("--out", default=str(ROOT / "outputs" / "trajectory_training"))
+    parser.add_argument("--epochs", type=int, default=0, help="0 = take the config value")
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--lr", type=float, default=0.0, help="0 = take the config value")
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--limit", type=int, default=0, help="cap the number of training samples")
+    parser.add_argument("--max-steps", type=int, default=0, help="stop after N optimiser steps")
+    parser.add_argument("--eval-every", type=int, default=10)
+    parser.add_argument("--sample-every", type=int, default=100)
+    parser.add_argument("--n-samples", type=int, default=8, help="val samples decoded per check")
+    parser.add_argument("--ddim-steps", type=int, default=50)
+    parser.add_argument("--seed", type=int, default=20261206)
+    parser.add_argument("--allow-small-val", action="store_true",
+                        help="accept a tiny validation split (smoke runs only)")
+    parser.add_argument("--smooth-weight", type=float, default=10.0,
+                        help="weight of the trajectory second-difference penalty")
+    parser.add_argument("--sizes", default="", help="keep only these map resolutions, e.g. 128 or 128,256")
+    parser.add_argument("--resume", default=None)
+    return parser.parse_args(argv)
+
+
+def load_config(path: Path) -> dict:
+    return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+
+
+def _checkpoint(model, cfg, latent_scaler, gauge_scaler, schedule, seed, epoch, step, val_loss):
+    """Self-contained checkpoint: enough to rebuild the model and both scalers."""
+
+    return {
+        "model": model.state_dict(),
+        "model_config": model.config(),
+        "diffusion": {
+            "num_timesteps": int(cfg["diffusion"]["train_timesteps"]),
+            "schedule": str(cfg["diffusion"]["beta_schedule"]),
+            "abar_min": float(cfg["diffusion"]["alpha_bar_min"]),
+        },
+        "scalers": {
+            "latent": {"mean": latent_scaler.mean.tolist(), "std": latent_scaler.std.tolist()},
+            "gauge_input": {"mean": gauge_scaler.mean.tolist(),
+                            "std": gauge_scaler.std.tolist()},
+            "schedule": {"lambda_max": float(schedule.lambda_max),
+                         "gamma": float(schedule.gamma)},
+        },
+        "seed": int(seed),
+        "epoch": int(epoch),
+        "step": int(step),
+        "val_loss": None if val_loss == float("inf") else float(val_loss),
+    }
+
+
+def build_model(cfg: dict) -> MapConditionedTrajectoryModel:
+    model_cfg = cfg["model"]
+    return MapConditionedTrajectoryModel(
+        hidden=int(model_cfg["hidden_dim"]),
+        layers=int(model_cfg["layers"]),
+        heads=int(model_cfg["heads"]),
+        ff_mult=int(model_cfg["ff_multiplier"]),
+        map_base=int(cfg["map"].get("base_channels", 32)),
+        map_scales=tuple(int(v) for v in cfg["map"]["multi_scale"]),
+    )
+
+
+def prepare_scalers(dirs, diffusion, device, max_fit: int = 768, seed: int = 20261205):
+    """Fit both scalers and the schedule on a training subset (never on val/test)."""
+
+    from gauge_trajectory_diffusion.geometry.pointwise_gauge import inverse
+
+    rng = np.random.default_rng(seed)
+    pick = rng.permutation(len(dirs))[: min(max_fit, len(dirs))]
+    items = [sample_arrays(load_sample(dirs[i])) for i in pick]
+    z0 = []
+    for start in range(0, len(items), 64):
+        batch = collate_maze_samples(items[start:start + 64]).to(device)
+        z0.append(inverse(batch.trajectory_gt, batch.polys(), lam=1.0))
+    z0 = torch.cat(z0, 0)
+    latent_scaler = fit_latent_scaler(z0)
+    q0 = latent_scaler.torch_norm(z0)
+    full = collate_maze_samples(items).to(device)
+    lambda_max, diag = calibrate_lambda_max(diffusion, q0, latent_scaler, full.polys())
+    schedule = build_schedule(diffusion, lambda_max, diagnostics=diag)
+    gauge_scaler, gdiag = fit_gauge_input_scaler(
+        diffusion, schedule, latent_scaler, z0, full.polys(), timesteps=32
+    )
+    return latent_scaler, gauge_scaler, schedule, {
+        "lambda_max": float(lambda_max),
+        "calibration": diag,
+        "gauge_input": gdiag,
+        "num_fit_samples": len(items),
+    }
+
+
+def build_process(cfg, args, diffusion, latent_scaler, gauge_scaler, schedule) -> TrajectoryDiffusionProcess:
+    loss_cfg = cfg.get("loss", {})
+    return TrajectoryDiffusionProcess(
+        diffusion=diffusion,
+        schedule=schedule,
+        latent_scaler=latent_scaler,
+        gauge_input_scaler=gauge_scaler,
+        losses=LossConfig(
+            epsilon_weight=float(loss_cfg.get("epsilon_weight", 1.0)),
+            gt_weight=float(loss_cfg.get("gt_weight", 0.1)),
+            map_weight=float(loss_cfg.get("map_weight", 0.1)),
+            snr_weighting=bool(loss_cfg.get("snr_weighting", True)),
+            snr_reference=float(loss_cfg.get("snr_reference", 1.0)),
+            safe_clearance=float(loss_cfg.get("safe_clearance", 0.1)),
+            map_samples_per_segment=int(loss_cfg.get("map_samples_per_segment", 4)),
+            smoothness_weight=float(
+                getattr(args, "smooth_weight", None) or loss_cfg.get("smoothness_weight", 0.0)
+            ),
+        ),
+    )
+
+
+@torch.no_grad()
+def decode_metrics(model, process, batch, steps: int, generator) -> dict:
+    """Sample a batch and score the decoded geometry in physical space."""
+
+    from maze_pilot.validate import segment_collisions
+
+    result = ddim_sample_trajectory(
+        model, process, batch, batch.polys(), steps=steps, eta=0.0,
+        generator=generator, restore_endpoints=False,
+    )
+    traj = result.trajectory
+    gt = batch.trajectory_gt
+    mask = batch.sample_mask
+    rmse = torch.sqrt(((traj - gt) ** 2).sum(-1).masked_fill(~mask, 0.0).sum() / mask.sum())
+    gauge = gauge_values(traj, batch.polys())
+    violation = (gauge > 1.0) & mask
+    endpoint_err = (traj[:, 0] - batch.start_goal[:, 0]).norm(dim=-1)
+    goal_err = (traj[:, -1] - batch.start_goal[:, 1]).norm(dim=-1)
+
+    blocked = (batch.map_occ[:, 0] > 0.5).cpu().numpy()
+    resolution = float(batch.map_meta.resolution)
+    bad_segments = 0
+    seg_total = 0
+    traj_np = traj.cpu().numpy()
+    for b in range(traj_np.shape[0]):
+        _bad, n_bad = segment_collisions(blocked[b], traj_np[b], resolution)
+        bad_segments += int(n_bad)
+        seg_total += traj_np.shape[1] - 1
+    return {
+        "rmse_m": float(rmse),
+        "gauge_violation_rate": float(violation.float().sum() / mask.sum()),
+        "max_gauge": float(gauge.masked_fill(~mask, 0.0).max()),
+        "start_error_m": float(endpoint_err.mean()),
+        "goal_error_m": float(goal_err.mean()),
+        "colliding_segments": int(bad_segments),
+        "segment_total": int(seg_total),
+    }
+
+
+def _resolution_of(sample_id: str) -> int:
+    try:
+        n = int(sample_id.split("__")[0].split("_")[1])
+    except Exception:
+        return 0
+    if n <= 100:
+        return 128
+    if n <= 500:
+        return 256
+    return 512
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    cfg = load_config(Path(args.config))
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    dirs = scan_samples(Path(args.data))
+    if getattr(args, "sizes", ""):
+        want = {int(x) for x in str(args.sizes).replace(",", " ").split()}
+        dirs = [d for d in dirs if _resolution_of(d.name) in want]
+    if not dirs:
+        print("no samples found", file=sys.stderr)
+        return 2
+    splits = map_level_split([d.name for d in dirs], seed=args.seed)
+    by_split = {name: [d for d in dirs if d.name.split("__")[0] in maps]
+                for name, maps in splits.items()}
+    train_dirs = by_split["train"]
+    if args.limit:
+        order = np.random.default_rng(args.seed).permutation(len(train_dirs))
+        train_dirs = [train_dirs[i] for i in order[: args.limit]]
+    val_dirs = by_split["val"]
+    print(f"samples: train {len(train_dirs)} val {len(val_dirs)} "
+          f"test {len(by_split['test'])} (maps {len(splits['train'])}/"
+          f"{len(splits['val'])}/{len(splits['test'])})", flush=True)
+    if len(val_dirs) < 4 and not args.allow_small_val:
+        print("validation split too small; refusing to train", file=sys.stderr)
+        return 2
+
+    device = torch.device(args.device)
+    diffusion = GaussianDiffusion(num_timesteps=int(cfg["diffusion"]["train_timesteps"]),
+                                  schedule=str(cfg["diffusion"]["beta_schedule"]),
+                                  abar_min=float(cfg["diffusion"]["alpha_bar_min"]),
+                                  device=str(device))
+    started = time.time()
+    latent_scaler, gauge_scaler, schedule, scaler_diag = prepare_scalers(
+        train_dirs, diffusion, device, seed=args.seed
+    )
+    print(f"scalers fitted in {time.time() - started:.1f}s; "
+          f"lambda_max={scaler_diag['lambda_max']:.1f}", flush=True)
+
+    process = build_process(cfg, args, diffusion, latent_scaler, gauge_scaler, schedule)
+    model = build_model(cfg)
+    train_cfg = cfg.get("training", {})
+    training = TrainingConfig(
+        lr=args.lr or float(train_cfg.get("lr", 1e-4)),
+        weight_decay=float(train_cfg.get("weight_decay", 1e-4)),
+        epochs=args.epochs or int(train_cfg.get("epochs", 1200)),
+        batch_size=args.batch_size,
+        grad_clip=float(train_cfg.get("grad_clip", 1.0)),
+        lr_floor_fraction=float(train_cfg.get("lr_floor_fraction", 0.05)),
+        warmup_epochs=int(train_cfg.get("warmup_epochs", 0)),
+        seed=args.seed,
+    )
+    trainer = TrajectoryTrainer(model, process, training, device=str(device))
+    if args.resume:
+        state = torch.load(args.resume, map_location=device, weights_only=False)
+        trainer.model.load_state_dict(state["model"])
+        print(f"resumed weights from {args.resume}", flush=True)
+
+    train_ds = MazeTrajectoryDataset(train_dirs)
+    if not val_dirs:
+        print("warning: empty validation split, reusing a few training samples for the metrics",
+              flush=True)
+        val_dirs = train_dirs[: max(2, min(args.n_samples, len(train_dirs)))]
+    val_ds = MazeTrajectoryDataset(val_dirs)
+    loader_kwargs = dict(batch_size=args.batch_size, collate_fn=collate_maze_samples,
+                         num_workers=args.workers, pin_memory=device.type == "cuda")
+    train_loader = DataLoader(train_ds, shuffle=True, drop_last=True, **loader_kwargs)
+    val_loader = DataLoader(val_ds, shuffle=False, drop_last=False, **loader_kwargs)
+
+    fixed_val = next(iter(val_loader)).to(device)
+    sample_pool = val_ds.directories[: max(1, args.n_samples)]
+    sample_batch = collate_maze_samples([sample_arrays(load_sample(d)) for d in sample_pool]).to(device)
+
+    (out / "scalers.json").write_text(json.dumps({
+        "latent": {"mean": latent_scaler.mean.tolist(), "std": latent_scaler.std.tolist()},
+        "gauge_input": {"mean": gauge_scaler.mean.tolist(), "std": gauge_scaler.std.tolist()},
+        "schedule": {"lambda_max": float(schedule.lambda_max), "gamma": float(schedule.gamma)},
+        "diagnostics": scaler_diag,
+    }, indent=2, default=float), encoding="utf-8")
+    (out / "config_used.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    metrics_path = out / "metrics.jsonl"
+    best = float("inf")
+    history = []
+    step = 0
+    gen = torch.Generator(device="cpu").manual_seed(args.seed)
+    for epoch in range(1, training.epochs + 1):
+        model.train()
+        t0 = time.time()
+        total, count = 0.0, 0
+        parts = {}
+        for batch in train_loader:
+            out_loss = trainer.train_step(batch.to(device))
+            total += float(out_loss["loss"])
+            count += 1
+            step += 1
+            for key, value in out_loss.items():
+                if key != "loss" and isinstance(value, (int, float)):
+                    parts[key] = parts.get(key, 0.0) + float(value)
+            if args.max_steps and step >= args.max_steps:
+                break
+        lr = trainer.on_epoch_end()
+        row = {"epoch": epoch, "step": step, "lr": lr, "train_loss": total / max(1, count),
+               "train_s": time.time() - t0}
+        for key, value in parts.items():
+            row[key] = value / max(1, count)
+        if epoch % args.eval_every == 0 or epoch == 1:
+            row["val"] = trainer.evaluate(fixed_val)
+        if epoch % args.sample_every == 0:
+            model.eval()
+            row["val_geometry"] = decode_metrics(model, process, sample_batch, args.ddim_steps, gen)
+            model.train()
+        history.append(row)
+        with metrics_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, default=float) + "\n")
+        if "val" in row:
+            print(f"epoch {epoch:4d} step {step:6d} loss {row['train_loss']:.4f} "
+                  f"val {row['val']['loss']:.4f} lr {lr:.2e} {row['train_s']:.1f}s", flush=True)
+            if row["val"]["loss"] < best:
+                best = row["val"]["loss"]
+                torch.save(_checkpoint(trainer.model, cfg, latent_scaler, gauge_scaler,
+                                       schedule, args.seed, epoch, step, best),
+                           out / "best.pt")
+        torch.save(_checkpoint(trainer.model, cfg, latent_scaler, gauge_scaler,
+                               schedule, args.seed, epoch, step, best), out / "last.pt")
+        if args.max_steps and step >= args.max_steps:
+            print("max steps reached", flush=True)
+            break
+
+    (out / "summary.json").write_text(json.dumps({
+        "args": vars(args), "samples": {"train": len(train_dirs), "val": len(val_dirs)},
+        "steps": step, "best_val_loss": None if best == float("inf") else float(best),
+        "lambda_max": float(schedule.lambda_max), "params": model.num_parameters(),
+    }, indent=2, default=str), encoding="utf-8")
+    print(json.dumps({"steps": step, "best_val_loss": best,
+                      "params": model.num_parameters()}, indent=2), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

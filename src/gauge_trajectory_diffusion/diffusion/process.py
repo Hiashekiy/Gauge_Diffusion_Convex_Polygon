@@ -40,6 +40,7 @@ class LossConfig:
     safe_clearance: float = 0.1
     map_samples_per_segment: int = DEFAULT_SAMPLES_PER_SEGMENT
     huber_delta: float = 1.0
+    smoothness_weight: float = 0.0
 
     @classmethod
     def from_dict(cls, block: dict | None) -> "LossConfig":
@@ -55,10 +56,11 @@ class LossConfig:
                 block.get("map_samples_per_segment", DEFAULT_SAMPLES_PER_SEGMENT)
             ),
             huber_delta=float(block.get("huber_delta", 1.0)),
+            smoothness_weight=float(block.get("smoothness_weight", 0.0)),
         )
 
     def validate(self) -> None:
-        for name in ("epsilon_weight", "gt_weight", "map_weight"):
+        for name in ("epsilon_weight", "gt_weight", "map_weight", "smoothness_weight"):
             if getattr(self, name) < 0.0:
                 raise ProcessError(f"{name} must be >= 0, got {getattr(self, name)}")
         if self.snr_reference <= 0.0:
@@ -67,6 +69,31 @@ class LossConfig:
             raise ProcessError(f"safe_clearance must be >= 0, got {self.safe_clearance}")
         if self.map_samples_per_segment < 0:
             raise ProcessError("map_samples_per_segment must be >= 0")
+
+
+def _second_difference_loss(x: torch.Tensor, mask: torch.Tensor | None,
+                            weight: torch.Tensor | None = None) -> torch.Tensor:
+    """Mean squared second difference of the decoded trajectory, in metres squared.
+
+    Penalising the discrete curvature suppresses the boundary-hugging zigzags that
+    per-point half-space conditioning alone allows.
+    """
+
+    if x.shape[1] < 3:
+        return x.new_zeros(())
+    second = x[:, 2:] - 2.0 * x[:, 1:-1] + x[:, :-2]
+    valid = (
+        mask[:, 2:] & mask[:, 1:-1] & mask[:, :-2]
+        if mask is not None
+        else torch.ones(second.shape[:2], dtype=torch.bool, device=x.device)
+    )
+    values = (second * second).sum(dim=-1)
+    if weight is not None:
+        w = weight[:, None] if weight.dim() == 1 else weight
+        values = values * w
+    if not bool(valid.any()):
+        return x.new_zeros(())
+    return values[valid].mean()
 
 
 @dataclass
@@ -221,6 +248,7 @@ class TrajectoryDiffusionProcess:
         loss_gt = trajectory_huber(
             x_static, batch.trajectory_gt, mask, weight=weight, delta=self.losses.huber_delta
         )
+        loss_smooth = _second_difference_loss(x_static, mask, weight)
         loss_map = map_collision_loss(
             x_at_t,
             batch.map_sdf,
@@ -234,12 +262,14 @@ class TrajectoryDiffusionProcess:
             self.losses.epsilon_weight * loss_eps
             + self.losses.gt_weight * loss_gt
             + self.losses.map_weight * loss_map
+            + self.losses.smoothness_weight * loss_smooth
         )
         return {
             "loss": total,
             "loss_epsilon": loss_eps,
             "loss_gt": loss_gt,
             "loss_map": loss_map,
+            "loss_smooth": loss_smooth,
             "snr_weight": float(weight.mean()) if weight is not None else 1.0,
             "lambda_t": float(lam.mean()),
             "t_mean": float(t.to(torch.float32).mean()),
