@@ -138,10 +138,34 @@ def metrics(pred, ref, occ, polys, start_goal, resolution: float = 0.4):
 RES = [0.4]
 
 
-def render(path: Path, occ, pred, ref, curve, start_goal, gauge, index: int, m: dict) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(15, 7))
+def draw_regions(ax, polys, stride: int = 8, colour: str = "#1f77b4", alpha: float = 0.16):
+    from ellipsenet.geometry.polytopes import polygon_from_halfspaces
+
+    centres = polys.centers[0].numpy()
+    normals = polys.normals[0].numpy()
+    distances = polys.distances[0].numpy()
+    mask = polys.mask[0].numpy()
+    for i in range(0, centres.shape[0], stride):
+        ok = mask[i]
+        if ok.sum() < 3:
+            continue
+        a = normals[i][ok]
+        b = distances[i][ok] + a @ centres[i]
+        verts = polygon_from_halfspaces(a, b)
+        if len(verts) < 3:
+            continue
+        ax.add_patch(plt.Polygon(verts, closed=True, facecolor=colour, edgecolor=colour,
+                                 alpha=alpha, lw=0.8, zorder=2))
+
+
+def render(path: Path, occ, pred, ref, curve, start_goal, gauge, index: int, m: dict,
+           polys=None) -> None:
+    fig, axes = plt.subplots(1, 3, figsize=(19, 6.4),
+                             gridspec_kw={"width_ratios": [1.15, 1.0, 0.95]})
     ax = axes[0]
-    ax.imshow(occ, cmap="Greys", origin="upper", extent=[0, 160, 160, 0])
+    ax.imshow(occ, cmap="Greys", origin="upper", extent=[0, 160, 160, 0], zorder=1)
+    if polys is not None:
+        draw_regions(ax, polys)
     ax.plot(ref[:, 0], ref[:, 1], color="#2ca02c", lw=1.6, ls="--", label="PDG label")
     ax.plot(curve[:, 0], curve[:, 1], color="#1f77b4", lw=1.0, alpha=0.7, label="teacher")
     ax.plot(pred[:, 0], pred[:, 1], color="#d62728", lw=2.0, label="model")
@@ -153,7 +177,22 @@ def render(path: Path, occ, pred, ref, curve, start_goal, gauge, index: int, m: 
     ax.legend(loc="lower right", fontsize=8)
     ax.set_title(f"c32 test[{index}] scaled to {RES[0]:.2f} m/cell", fontsize=9)
 
-    ax2 = axes[1]
+    zoom = axes[1]
+    zoom.imshow(occ, cmap="Greys", origin="upper", extent=[0, 160, 160, 0], zorder=1)
+    if polys is not None:
+        draw_regions(zoom, polys, stride=1, alpha=0.28, colour="#2b7bba")
+    zoom.plot(ref[:, 0], ref[:, 1], color="#2ca02c", lw=1.2, ls="--", label="PDG label")
+    zoom.plot(pred[:, 0], pred[:, 1], color="#d62728", lw=1.8, label="model")
+    k = int(np.argmax(gauge))
+    half = 6.0
+    cx, cy = pred[k]
+    zoom.set_xlim(cx - half, cx + half)
+    zoom.set_ylim(cy + half, cy - half)
+    zoom.set_aspect("equal")
+    zoom.set_title(f"zoom at station {k} (max gauge)", fontsize=9)
+    zoom.legend(loc="lower right", fontsize=7)
+
+    ax2 = axes[2]
     ax2.plot(gauge, color="#d62728", label="model gauge")
     ax2.axhline(1.0, color="black", ls=":", lw=1)
     ax2.set_xlabel("station")
@@ -209,7 +248,8 @@ def main() -> int:
         m["reference_gauge_max"] = float(g_ref.max())
         m["reference_gauge_mean"] = float(g_ref.mean())
         RES[0] = args.resolution
-        render(out / f"sample_{index}.png", occ, pred, path, curve, start_goal, g, index, m)
+        render(out / f"sample_{index}.png", occ, pred, path, curve, start_goal, g, index, m,
+               polys=cpu if args.regions == "ray" else None)
         m.pop("gauge_curve")
         m["index"] = index
         rows.append(m)
