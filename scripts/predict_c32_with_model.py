@@ -178,14 +178,15 @@ RES = [0.4]
 
 
 def draw_regions(ax, polys, stride: int = 8, colour: str = "#1f77b4", alpha: float = 0.16,
-                 edge_lw: float = 0.8):
+                 edge_lw: float = 0.8, indices=None):
     from ellipsenet.geometry.polytopes import polygon_from_halfspaces
 
     centres = polys.centers[0].numpy()
     normals = polys.normals[0].numpy()
     distances = polys.distances[0].numpy()
     mask = polys.mask[0].numpy()
-    for i in range(0, centres.shape[0], stride):
+    order = indices if indices is not None else range(0, centres.shape[0], stride)
+    for i in order:
         ok = mask[i]
         if ok.sum() < 3:
             continue
@@ -194,8 +195,42 @@ def draw_regions(ax, polys, stride: int = 8, colour: str = "#1f77b4", alpha: flo
         verts = polygon_from_halfspaces(a, b)
         if len(verts) < 3:
             continue
-        ax.add_patch(plt.Polygon(verts, closed=True, facecolor=colour, edgecolor=colour,
-                                 alpha=alpha, lw=edge_lw, zorder=2))
+        face = "none" if alpha <= 0 else colour
+        ax.add_patch(plt.Polygon(verts, closed=True, facecolor=face, edgecolor=colour,
+                                 alpha=1.0 if alpha <= 0 else alpha, lw=edge_lw, zorder=2))
+
+
+def _union(polys):
+    from ellipsenet.geometry.polytopes import polygon_from_halfspaces
+    from shapely.geometry import Polygon as SPolygon
+    from shapely.ops import unary_union
+
+    centres = polys.centers[0].numpy()
+    normals = polys.normals[0].numpy()
+    distances = polys.distances[0].numpy()
+    mask = polys.mask[0].numpy()
+    shapes = []
+    for i in range(centres.shape[0]):
+        ok = mask[i]
+        if ok.sum() < 3:
+            continue
+        a = normals[i][ok]
+        b = distances[i][ok] + a @ centres[i]
+        verts = polygon_from_halfspaces(a, b)
+        if len(verts) >= 3:
+            shapes.append(SPolygon(verts))
+    return unary_union(shapes) if shapes else None
+
+
+def draw_band(ax, polys, colour: str = "#2b7bba", alpha: float = 0.20):
+    band = _union(polys)
+    if band is None or band.is_empty:
+        return
+    geoms = [band] if band.geom_type == "Polygon" else list(getattr(band, "geoms", []))
+    for g in geoms:
+        x, y = g.exterior.xy
+        ax.fill(x, y, facecolor=colour, edgecolor="none", alpha=alpha, zorder=2)
+        ax.plot(x, y, color=colour, lw=1.0, alpha=0.85, zorder=3)
 
 
 def render(path: Path, occ, pred, ref, curve, start_goal, gauge, index: int, m: dict,
@@ -205,7 +240,8 @@ def render(path: Path, occ, pred, ref, curve, start_goal, gauge, index: int, m: 
     ax = axes[0]
     ax.imshow(occ, cmap="Greys", origin="upper", extent=[0, 160, 160, 0], zorder=1)
     if polys is not None:
-        draw_regions(ax, polys)
+        draw_band(ax, polys, alpha=0.22)
+        draw_regions(ax, polys, stride=1, alpha=0.05, edge_lw=0.45)
     ax.plot(ref[:, 0], ref[:, 1], color="#2ca02c", lw=1.6, ls="--", label="PDG label")
     ax.plot(curve[:, 0], curve[:, 1], color="#1f77b4", lw=1.0, alpha=0.7, label="teacher")
     ax.plot(pred[:, 0], pred[:, 1], color="#d62728", lw=2.0, label="model")
@@ -218,18 +254,31 @@ def render(path: Path, occ, pred, ref, curve, start_goal, gauge, index: int, m: 
     ax.set_title(f"c32 test[{index}] scaled to {RES[0]:.2f} m/cell", fontsize=9)
 
     zoom = axes[1]
-    zoom.imshow(occ, cmap="Greys", origin="upper", extent=[0, 160, 160, 0], zorder=1)
+    k = int(np.argmax(gauge))
     if polys is not None:
-        draw_regions(zoom, polys, stride=1, alpha=0.10, colour="#2b7bba", edge_lw=1.1)
+        radii = np.full(polys.centers.shape[1], np.inf)
+        for i in range(polys.centers.shape[1]):
+            ok = polys.mask[0, i].numpy()
+            if ok.sum() >= 3:
+                radii[i] = float(np.min(polys.distances[0, i].numpy()[ok]))
+        if np.isfinite(radii).any():
+            k = int(np.argmin(radii))
+    half = 9.0
+    cx, cy = pred[k]
+    zoom.imshow(occ, cmap="Greys", origin="upper", extent=[0, 160, 160, 0], zorder=1,
+                interpolation="nearest")
+    if polys is not None:
+        near = [i for i in (k - 1, k, k + 1) if 0 <= i < polys.centers.shape[1]]
+        for j, i in enumerate(near):
+            draw_regions(zoom, polys, alpha=(0.20 if j == 1 else 0.0),
+                         colour=("#d62728", "#2ca02c", "#1f77b4")[j % 3],
+                         edge_lw=1.4, indices=[i])
     zoom.plot(ref[:, 0], ref[:, 1], color="#2ca02c", lw=1.2, ls="--", label="PDG label")
     zoom.plot(pred[:, 0], pred[:, 1], color="#d62728", lw=1.8, label="model")
-    k = int(np.argmax(gauge))
-    half = 6.0
-    cx, cy = pred[k]
     zoom.set_xlim(cx - half, cx + half)
     zoom.set_ylim(cy + half, cy - half)
     zoom.set_aspect("equal")
-    zoom.set_title(f"zoom at station {k} (max gauge)", fontsize=9)
+    zoom.set_title(f"stations {near[0]}-{near[-1]}: consecutive regions overlap", fontsize=9)
     zoom.legend(loc="lower right", fontsize=7)
 
     ax2 = axes[2]
