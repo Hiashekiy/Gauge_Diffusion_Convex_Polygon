@@ -143,11 +143,22 @@ class MapGeometry:
         return lo.all(dim=-1) & hi.all(dim=-1)
 
     def outside_distance(self, xy: torch.Tensor) -> torch.Tensor:
-        """Euclidean distance from the map rectangle, zero inside (differentiable)."""
+        """Euclidean distance from the map rectangle, zero inside (differentiable).
+
+        Every interior point has dx = dy = 0, and sqrt has an infinite derivative there.
+        The collision loss never reads that branch for interior points, but the masked
+        branch still receives a zero gradient, and zero times infinity is nan: one
+        interior sample would poison the whole map term.  The square root is taken on a
+        substitute value of one wherever the offset is exactly zero, so the branch carries
+        a zero gradient instead of nan.
+        """
         xmin, ymin, xmax, ymax = self.extent
         dx = torch.clamp(xmin - xy[..., 0], min=0.0) + torch.clamp(xy[..., 0] - xmax, min=0.0)
         dy = torch.clamp(ymin - xy[..., 1], min=0.0) + torch.clamp(xy[..., 1] - ymax, min=0.0)
-        return torch.sqrt(dx * dx + dy * dy)
+        squared = dx * dx + dy * dy
+        positive = squared > 0.0
+        safe = torch.where(positive, squared, torch.ones_like(squared))
+        return torch.where(positive, torch.sqrt(safe), torch.zeros_like(squared))
 
     # ----------------------------------------------------------- serialisation
     def to_dict(self) -> dict:
