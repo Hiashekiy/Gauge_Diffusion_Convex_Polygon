@@ -1,0 +1,238 @@
+#!/usr/bin/env python
+"""Run the trained 0.4 m/128-point model on the rescaled 160 m c32 maps."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from ellipsenet.data.sdf import signed_distance_m  # noqa: E402
+
+from gauge_polygon_star.diffusion.gaussian_diffusion import GaussianDiffusion  # noqa: E402
+from gauge_polygon_star.models.normalization import CoordScaler  # noqa: E402
+from gauge_trajectory_diffusion.data.batch import TrajectoryBatch  # noqa: E402
+from gauge_trajectory_diffusion.data.c32_scale import (  # noqa: E402
+    PAD_CELLS,
+    TARGET_CELLS,
+    TARGET_RESOLUTION_M,
+    alm_to_pointwise,
+    build_map,
+    regions_from_path,
+    load_c32,
+    normalised_to_metres,
+    padded_occupancy,
+    target_geometry,
+)
+from gauge_trajectory_diffusion.diffusion.gauge_schedule import build_schedule  # noqa: E402
+from gauge_trajectory_diffusion.diffusion.process import LossConfig, TrajectoryDiffusionProcess  # noqa: E402
+from gauge_trajectory_diffusion.diffusion.sample import SamplingError, sample  # noqa: E402
+from gauge_trajectory_diffusion.diffusion.scalers import TrajectoryScalers  # noqa: E402
+from gauge_trajectory_diffusion.geometry.pointwise_gauge import (  # noqa: E402
+    PointwisePolygons,
+    gauge_values,
+)
+from gauge_trajectory_diffusion.models.model import MapConditionedTrajectoryModel  # noqa: E402
+from maze_pilot.validate import segment_collisions  # noqa: E402
+
+import matplotlib  # noqa: E402
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
+
+def build(ckpt: Path, device: torch.device):
+    state = torch.load(ckpt, map_location="cpu", weights_only=False)
+    import inspect
+
+    accepted = set(inspect.signature(MapConditionedTrajectoryModel.__init__).parameters)
+    cfg = {k: v for k, v in state["model_config"].items() if k in accepted}
+    model = MapConditionedTrajectoryModel(**cfg).to(device).eval()
+    model.load_state_dict(state["model"])
+    scalers = state["scalers"]
+    diffusion = GaussianDiffusion(
+        num_timesteps=int(state["diffusion"]["num_timesteps"]),
+        schedule=str(state["diffusion"]["schedule"]),
+        abar_min=float(state["diffusion"]["abar_min"]),
+    )
+    schedule = build_schedule(diffusion, float(scalers["schedule"]["lambda_max"]))
+    latent = CoordScaler(np.asarray(scalers["latent"]["mean"], np.float32),
+                         np.asarray(scalers["latent"]["std"], np.float32))
+    gauge = CoordScaler(np.asarray(scalers["gauge_input"]["mean"], np.float32),
+                        np.asarray(scalers["gauge_input"]["std"], np.float32))
+    process = TrajectoryDiffusionProcess(diffusion, schedule, latent, gauge, LossConfig())
+    return model, process
+
+
+def build_batch(data, index: int, device: torch.device, resolution: float = 0.4, regions: str = "alm"):
+    occ, geom = build_map(data.occupancy[index], resolution)
+    occ = occ.astype(np.float32)
+    sdf = signed_distance_m(occ > 0.5, resolution).astype(np.float32)
+    path = normalised_to_metres(data.path[index])
+    curve = normalised_to_metres(data.curve[index])
+    start_goal = normalised_to_metres(data.conditions[index])
+    if regions == "ray":
+        centres, normals, distances, mask = regions_from_path(path, occ, resolution)
+    else:
+        centres, normals, distances, mask = alm_to_pointwise(
+            data.alm_a[index:index + 1], data.alm_b[index:index + 1], data.alm_valid[index:index + 1]
+        )
+    batch = TrajectoryBatch(
+        trajectory_gt=torch.as_tensor(path, dtype=torch.float32)[None],
+        polygon_center=torch.as_tensor(centres, dtype=torch.float32),
+        polygon_normals=torch.as_tensor(normals, dtype=torch.float32),
+        polygon_distances=torch.as_tensor(distances, dtype=torch.float32),
+        polygon_mask=torch.as_tensor(mask),
+        sample_mask=torch.ones(1, path.shape[0], dtype=torch.bool),
+        map_occ=torch.as_tensor(occ)[None, None],
+        map_sdf=torch.as_tensor(sdf)[None, None],
+        start_goal=torch.as_tensor(start_goal, dtype=torch.float32)[None],
+        map_meta=geom,
+    )
+    polys = PointwisePolygons(
+        centers=batch.polygon_center,
+        normals=batch.polygon_normals,
+        distances=batch.polygon_distances,
+        mask=batch.polygon_mask,
+    )
+    return batch.to(device), polys.to(device), path, curve, start_goal
+
+
+def cpu_polys(polys):
+    return PointwisePolygons(
+        centers=polys.centers.detach().cpu(),
+        normals=polys.normals.detach().cpu(),
+        distances=polys.distances.detach().cpu(),
+        mask=polys.mask.detach().cpu(),
+    )
+
+
+def metrics(pred, ref, occ, polys, start_goal, resolution: float = 0.4):
+    disp = np.linalg.norm(pred - ref, axis=1)
+    with torch.no_grad():
+        g = gauge_values(torch.as_tensor(pred, dtype=torch.float32)[None], polys).numpy()[0]
+    _, bad = segment_collisions(occ > 0.5, pred, resolution)
+    return {
+        "rmse_m": float(np.sqrt(np.mean(disp ** 2))),
+        "mean_error_m": float(disp.mean()),
+        "max_error_m": float(disp.max()),
+        "gauge_max": float(g.max()),
+        "gauge_mean": float(g.mean()),
+        "gauge_violation_rate": float(np.mean(g > 1.0 + 1e-4)),
+        "colliding_segments": int(bad),
+        "start_error_m": float(np.linalg.norm(pred[0] - start_goal[0])),
+        "goal_error_m": float(np.linalg.norm(pred[-1] - start_goal[1])),
+        "length_m": float(np.linalg.norm(np.diff(pred, axis=0), axis=1).sum()),
+        "mean_curvature_m": float(np.linalg.norm(pred[2:] - 2 * pred[1:-1] + pred[:-2], axis=1).mean()),
+        "gauge_curve": g.tolist(),
+    }
+
+
+RES = [0.4]
+
+
+def render(path: Path, occ, pred, ref, curve, start_goal, gauge, index: int, m: dict) -> None:
+    fig, axes = plt.subplots(1, 2, figsize=(15, 7))
+    ax = axes[0]
+    ax.imshow(occ, cmap="Greys", origin="upper", extent=[0, 160, 160, 0])
+    ax.plot(ref[:, 0], ref[:, 1], color="#2ca02c", lw=1.6, ls="--", label="PDG label")
+    ax.plot(curve[:, 0], curve[:, 1], color="#1f77b4", lw=1.0, alpha=0.7, label="teacher")
+    ax.plot(pred[:, 0], pred[:, 1], color="#d62728", lw=2.0, label="model")
+    ax.scatter(*start_goal[0], s=70, marker="o", facecolor="white", edgecolor="black", zorder=5)
+    ax.scatter(*start_goal[1], s=70, marker="*", facecolor="orange", edgecolor="black", zorder=5)
+    ax.set_xlim(0, 160)
+    ax.set_ylim(160, 0)
+    ax.set_aspect("equal")
+    ax.legend(loc="lower right", fontsize=8)
+    ax.set_title(f"c32 test[{index}] scaled to {RES[0]:.2f} m/cell", fontsize=9)
+
+    ax2 = axes[1]
+    ax2.plot(gauge, color="#d62728", label="model gauge")
+    ax2.axhline(1.0, color="black", ls=":", lw=1)
+    ax2.set_xlabel("station")
+    ax2.set_ylabel("gauge")
+    ax2.set_title(
+        f"RMSE {m['rmse_m']:.2f} m · max {m['max_error_m']:.2f} · collisions {m['colliding_segments']}"
+        f" · gauge max {m['gauge_max']:.2f}",
+        fontsize=9,
+    )
+    ax2.legend(fontsize=8)
+    fig.tight_layout()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=115)
+    plt.close(fig)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default="data/160m-k4p-c32q64")
+    ap.add_argument("--split", default="test")
+    ap.add_argument("--checkpoint", default="outputs/train_128_smooth/best.pt")
+    ap.add_argument("--indices", default="41,313,325")
+    ap.add_argument("--steps", type=int, default=50)
+    ap.add_argument("--resolution", type=float, default=0.4)
+    ap.add_argument("--regions", default="alm", choices=["alm", "ray"])
+    ap.add_argument("--seed", type=int, default=20261206)
+    ap.add_argument("--out", default="outputs/viz_c32_model")
+    args = ap.parse_args()
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model, process = build(Path(args.checkpoint), device)
+    data = load_c32(Path(args.data), args.split)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    indices = [int(v) for v in args.indices.split(",") if v.strip()]
+
+    rows = []
+    for index in indices:
+        batch, polys, path, curve, start_goal = build_batch(data, index, device, args.resolution, args.regions)
+        generator = torch.Generator(device="cpu").manual_seed(args.seed + index)
+        with torch.no_grad():
+            result = sample(model, process, batch, polys, steps=args.steps,
+                            generator=generator, restore_endpoints=False)
+        pred = result.trajectory[0].detach().cpu().numpy()
+
+        cpu = cpu_polys(polys)
+        with torch.no_grad():
+            g = gauge_values(torch.as_tensor(pred, dtype=torch.float32)[None], cpu).numpy()[0]
+        occ, geom_used = build_map(data.occupancy[index], args.resolution)
+        m = metrics(pred, path, occ, cpu, start_goal, args.resolution)
+        with torch.no_grad():
+            g_ref = gauge_values(torch.as_tensor(path, dtype=torch.float32)[None], cpu).numpy()[0]
+        m["reference_gauge_max"] = float(g_ref.max())
+        m["reference_gauge_mean"] = float(g_ref.mean())
+        RES[0] = args.resolution
+        render(out / f"sample_{index}.png", occ, pred, path, curve, start_goal, g, index, m)
+        m.pop("gauge_curve")
+        m["index"] = index
+        rows.append(m)
+        print(f"index {index}: rmse {m['rmse_m']:.2f} m, collisions {m['colliding_segments']}, "
+              f"gauge max {m['gauge_max']:.2f}", flush=True)
+
+    (out / "metrics.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+
+    # contact sheet
+    n = len(indices)
+    fig, axes = plt.subplots(1, n, figsize=(5.2 * n, 5.2))
+    if n == 1:
+        axes = [axes]
+    for ax, index in zip(axes, indices):
+        img = plt.imread(out / f"sample_{index}.png")
+        ax.imshow(img)
+        ax.axis("off")
+    fig.tight_layout()
+    fig.savefig(out / "contact_sheet.png", dpi=110)
+    plt.close(fig)
+    print("wrote", out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
