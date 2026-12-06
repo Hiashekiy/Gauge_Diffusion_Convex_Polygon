@@ -19,3 +19,10 @@ pytest-cache-files-*/
 *.swp
 Thumbs.db
 desktop.ini
+
+# ---- large local inputs kept out of the repository ----
+data/dataset/
+data/160m-k4p-c32q64/
+pathsafe_ellipse-3.0.0/
+.tmp-session*.jsonl
+debug.log

@@ -78,6 +78,7 @@ def parse_args(argv=None):
     parser.add_argument("--smooth-weight", type=float, default=10.0,
                         help="weight of the trajectory second-difference penalty")
     parser.add_argument("--target-mode", default="static", choices=("static", "time_varying"))
+    parser.add_argument("--gamma", type=float, default=None, help="schedule exponent; higher keeps lambda near 1 longer")
     parser.add_argument("--sizes", default="", help="keep only these map resolutions, e.g. 128 or 128,256")
     parser.add_argument("--resume", default=None)
     return parser.parse_args(argv)
@@ -124,7 +125,8 @@ def build_model(cfg: dict) -> MapConditionedTrajectoryModel:
     )
 
 
-def prepare_scalers(dirs, diffusion, device, max_fit: int = 768, seed: int = 20261205):
+def prepare_scalers(dirs, diffusion, device, max_fit: int = 768, seed: int = 20261205,
+                    gamma: float = 1.0):
     """Fit both scalers and the schedule on a training subset (never on val/test)."""
 
     from gauge_trajectory_diffusion.geometry.pointwise_gauge import inverse
@@ -141,7 +143,11 @@ def prepare_scalers(dirs, diffusion, device, max_fit: int = 768, seed: int = 202
     q0 = latent_scaler.torch_norm(z0)
     full = collate_maze_samples(items).to(device)
     lambda_max, diag = calibrate_lambda_max(diffusion, q0, latent_scaler, full.polys())
-    schedule = build_schedule(diffusion, lambda_max, diagnostics=diag)
+    schedule = build_schedule(
+        diffusion, lambda_max,
+        gamma=float(gamma) if gamma is not None else 1.0,
+        diagnostics=diag,
+    )
     gauge_scaler, gdiag = fit_gauge_input_scaler(
         diffusion, schedule, latent_scaler, z0, full.polys(), timesteps=32
     )
@@ -274,7 +280,7 @@ def main(argv=None) -> int:
                                   device=str(device))
     started = time.time()
     latent_scaler, gauge_scaler, schedule, scaler_diag = prepare_scalers(
-        train_dirs, diffusion, device, seed=args.seed
+        train_dirs, diffusion, device, seed=args.seed, gamma=float(args.gamma or 1.0)
     )
     print(f"scalers fitted in {time.time() - started:.1f}s; "
           f"lambda_max={scaler_diag['lambda_max']:.1f}", flush=True)
