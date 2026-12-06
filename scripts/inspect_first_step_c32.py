@@ -114,14 +114,12 @@ def main() -> int:
         occ, geom = P.build_map(data.occupancy[index], args.resolution)
         fig, axes = plt.subplots(1, 3, figsize=(19, 6.2),
                                  gridspec_kw={"width_ratios": [1.05, 1.05, 0.9]})
-        for ax in axes[:2]:
-            ax.imshow(np.where(occ > 0.5, 0.0, 1.0), cmap="gray", origin="upper",
-                      extent=[0, 160, 160, 0], zorder=1, interpolation="nearest")
-            ax.set_aspect("equal")
-            ax.set_xlim(0, 160)
-            ax.set_ylim(160, 0)
-
         ax = axes[0]
+        ax.imshow(np.where(occ > 0.5, 0.0, 1.0), cmap="gray", origin="upper",
+                  extent=[0, 160, 160, 0], zorder=1, interpolation="nearest")
+        ax.set_aspect("equal")
+        ax.set_xlim(0, 160)
+        ax.set_ylim(160, 0)
         ax.plot(path[:, 0], path[:, 1], color="#2ca02c", lw=1.6, ls="--", label="PDG label")
         ax.plot(x_first[:, 0], x_first[:, 1], color="#ff7f0e", lw=2.2,
                 label=f"step-1 x0 (RMSE {rmse_first:.2f} m)")
@@ -133,12 +131,27 @@ def main() -> int:
         ax.set_title(f"c32 test[{index}] first DDIM step (t={first['t']})", fontsize=9)
 
         ax = axes[1]
+        stations = np.arange(len(path))
         if z_gt is not None:
-            ax.scatter(z_gt[:, 0], z_gt[:, 1], s=10, color="#2ca02c", label="latent z (label)")
-        ax.scatter(z_first[:, 0], z_first[:, 1], s=14, color="#ff7f0e", label="step-1 z0")
-        ax.scatter(z_final[:, 0], z_final[:, 1], s=10, color="#d62728", label="final z0")
-        ax.legend(loc="lower right", fontsize=7)
-        ax.set_title("latent space: each point in its own gauge-expanded domain", fontsize=8)
+            lat1 = np.linalg.norm(z_first - z_gt, axis=1)
+            latf = np.linalg.norm(z_final - z_gt, axis=1)
+            ax.plot(stations, lat1, color="#ff7f0e", lw=1.6, label="step-1 |z - z*|")
+            ax.plot(stations, latf, color="#d62728", lw=1.2, label="final |z - z*|")
+        ax.plot(stations, np.linalg.norm(x_first - path, axis=1), color="#ff7f0e", lw=1.6,
+                ls="--", label="step-1 |x - x*|")
+        ax.plot(stations, np.linalg.norm(x_final - path, axis=1), color="#d62728", lw=1.2,
+                ls="--", label="final |x - x*|")
+        ax.set_xlabel("station")
+        ax.set_ylabel("distance to label (m)")
+        ax.set_ylim(bottom=0)
+        ax.set_xlim(0, len(path) - 1)
+        ax.legend(fontsize=7)
+        if z_gt is not None:
+            ratio = float(np.median(np.linalg.norm(z_final - z_gt, axis=1)
+                                    / np.maximum(np.linalg.norm(x_final - path, axis=1), 1e-6)))
+            ax.set_title(f"latent error vs decoded error (median ratio {ratio:.1f}x)", fontsize=8)
+        else:
+            ax.set_title("label has no latent (points outside their regions)", fontsize=8)
 
         ax = axes[2]
         ax.plot(g_first, color="#ff7f0e", lw=1.8, label="step-1 gauge")
