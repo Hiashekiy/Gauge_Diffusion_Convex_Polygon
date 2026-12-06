@@ -48,6 +48,40 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 
+_ADAPTER = None
+
+
+def pse_pointwise(blocked, path_m, resolution, margin=0.02):
+    """PSENet ellipses -> package polytopes -> per-point intersections (training scheme)."""
+    global _ADAPTER
+    from maze_pilot.pse_adapter import PSEAdapter
+    from maze_pilot.regions import build_regions
+    from gauge_trajectory_diffusion.data.maze_samples import chebyshev_centres
+
+    if _ADAPTER is None:
+        _ADAPTER = PSEAdapter(resolution_m=resolution, device="cpu")
+    chain = _ADAPTER.infer(blocked, path_m)
+    regions = build_regions(chain, blocked, resolution, region_margin_m=margin)
+    a_all, b_all, n = regions.A, regions.b, regions.n_planes
+    count = a_all.shape[0]
+    jmax = max(2 * int(n.max()), 4)
+    out_a = np.zeros((1, count, jmax, 2))
+    out_b = np.zeros((1, count, jmax))
+    out_m = np.zeros((1, count, jmax), dtype=bool)
+    for i in range(count):
+        parts = [0] if i == 0 else ([count - 2] if i == count - 1 else [i - 1, i])
+        aa = np.concatenate([a_all[k, : n[k]] for k in parts])
+        bb = np.concatenate([b_all[k, : n[k]] for k in parts])
+        m = min(len(bb), jmax)
+        out_a[0, i, :m] = aa[:m]
+        out_b[0, i, :m] = bb[:m]
+        out_m[0, i, :m] = True
+    centres = chebyshev_centres(out_a[0], out_b[0], out_m[0].sum(axis=1))
+    distances = out_b - np.einsum("npc,nc->np", out_a[0], centres)
+    distances = np.maximum(distances, 1e-3) * np.where(out_m, 1.0, 0.0)
+    return centres[None], out_a, distances, out_m
+
+
 def build(ckpt: Path, device: torch.device):
     state = torch.load(ckpt, map_location="cpu", weights_only=False)
     import inspect
@@ -78,7 +112,12 @@ def build_batch(data, index: int, device: torch.device, resolution: float = 0.4,
     path = normalised_to_metres(data.path[index])
     curve = normalised_to_metres(data.curve[index])
     start_goal = normalised_to_metres(data.conditions[index])
-    if regions == "ray":
+    if regions == "pse":
+        centres, normals, distances, mask = pse_pointwise(occ > 0.5, path, resolution)
+    elif regions == "pse_native":
+        native = data.occupancy[index] > 0.5
+        centres, normals, distances, mask = pse_pointwise(native, path, 0.625)
+    elif regions == "ray":
         centres, normals, distances, mask = regions_from_path(path, occ, resolution)
     else:
         centres, normals, distances, mask = alm_to_pointwise(
@@ -138,7 +177,8 @@ def metrics(pred, ref, occ, polys, start_goal, resolution: float = 0.4):
 RES = [0.4]
 
 
-def draw_regions(ax, polys, stride: int = 8, colour: str = "#1f77b4", alpha: float = 0.16):
+def draw_regions(ax, polys, stride: int = 8, colour: str = "#1f77b4", alpha: float = 0.16,
+                 edge_lw: float = 0.8):
     from ellipsenet.geometry.polytopes import polygon_from_halfspaces
 
     centres = polys.centers[0].numpy()
@@ -155,7 +195,7 @@ def draw_regions(ax, polys, stride: int = 8, colour: str = "#1f77b4", alpha: flo
         if len(verts) < 3:
             continue
         ax.add_patch(plt.Polygon(verts, closed=True, facecolor=colour, edgecolor=colour,
-                                 alpha=alpha, lw=0.8, zorder=2))
+                                 alpha=alpha, lw=edge_lw, zorder=2))
 
 
 def render(path: Path, occ, pred, ref, curve, start_goal, gauge, index: int, m: dict,
@@ -180,7 +220,7 @@ def render(path: Path, occ, pred, ref, curve, start_goal, gauge, index: int, m: 
     zoom = axes[1]
     zoom.imshow(occ, cmap="Greys", origin="upper", extent=[0, 160, 160, 0], zorder=1)
     if polys is not None:
-        draw_regions(zoom, polys, stride=1, alpha=0.28, colour="#2b7bba")
+        draw_regions(zoom, polys, stride=1, alpha=0.10, colour="#2b7bba", edge_lw=1.1)
     zoom.plot(ref[:, 0], ref[:, 1], color="#2ca02c", lw=1.2, ls="--", label="PDG label")
     zoom.plot(pred[:, 0], pred[:, 1], color="#d62728", lw=1.8, label="model")
     k = int(np.argmax(gauge))
@@ -217,7 +257,7 @@ def main() -> int:
     ap.add_argument("--indices", default="41,313,325")
     ap.add_argument("--steps", type=int, default=50)
     ap.add_argument("--resolution", type=float, default=0.4)
-    ap.add_argument("--regions", default="alm", choices=["alm", "ray"])
+    ap.add_argument("--regions", default="pse", choices=["alm", "ray", "pse", "pse_native"])
     ap.add_argument("--seed", type=int, default=20261206)
     ap.add_argument("--out", default="outputs/viz_c32_model")
     args = ap.parse_args()
@@ -249,7 +289,7 @@ def main() -> int:
         m["reference_gauge_mean"] = float(g_ref.mean())
         RES[0] = args.resolution
         render(out / f"sample_{index}.png", occ, pred, path, curve, start_goal, g, index, m,
-               polys=cpu if args.regions == "ray" else None)
+               polys=cpu if args.regions in ("ray", "pse", "pse_native") else None)
         m.pop("gauge_curve")
         m["index"] = index
         rows.append(m)
