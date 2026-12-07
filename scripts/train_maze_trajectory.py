@@ -61,7 +61,6 @@ from gauge_trajectory_diffusion.diffusion.train import (  # noqa: E402
     TrajectoryTrainer,
 )
 from gauge_trajectory_diffusion.geometry.pointwise_gauge import (  # noqa: E402
-    forward,
     gauge_values,
     inverse,
 )
@@ -105,6 +104,34 @@ def load_config(path: Path) -> dict:
     return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
 
 
+def _load_weights(model, state: dict, path) -> None:
+    """Load weights, ignoring only the next-frame conditioning a new run adds.
+
+    A checkpoint trained on the epsilon label has no ``next_*`` maps, and its head means
+    something else, so resuming it into the next-frame head would silently relabel the
+    run.  Ignoring nothing else keeps every other mismatch loud.
+    """
+    if state.get("label_kind") == _label_kind("time_varying"):
+        model.load_state_dict(state["model"])
+        return
+    report = model.load_state_dict(state["model"], strict=False)
+    missing = [k for k in report.missing_keys if ".next_" not in k]
+    unexpected = list(report.unexpected_keys)
+    if missing or unexpected:
+        raise SystemExit(
+            f"{path} was trained for label {state.get('label_kind', 'epsilon')!r}; "
+            f"its weights do not match this model (missing {missing[:4]}, "
+            f"unexpected {unexpected[:4]}).  Start a fresh run instead of resuming."
+        )
+    print(f"note: {path} carries no next-frame conditioning; those maps start at zero",
+          flush=True)
+
+
+def _label_kind(target_mode: str) -> str:
+    """What the network head predicts; a checkpoint is only valid for its own label."""
+    return "next_frame_q0" if str(target_mode) == "time_varying" else "epsilon"
+
+
 def _checkpoint(model, cfg, latent_scaler, gauge_scaler, schedule, seed, epoch, step, val_loss,
                 target_mode: str = "static", loss_config: dict | None = None,
                 config_used: dict | None = None):
@@ -126,6 +153,7 @@ def _checkpoint(model, cfg, latent_scaler, gauge_scaler, schedule, seed, epoch, 
                          "gamma": float(schedule.gamma)},
         },
         "target_mode": str(target_mode),
+        "label_kind": _label_kind(target_mode),
         "loss_config": dict(loss_config or {}),
         "config": config_used,
         "seed": int(seed),
@@ -478,9 +506,9 @@ def audit_clearance(dirs, required: float, samples_per_segment: int = 4) -> dict
 class _GTOracle:
     """Perfect denoiser for one batch, used only to smoke-test the sampling chain.
 
-    It returns the epsilon that makes q0_hat exactly Norm_L(F^{-1}_{P,lambda_t}(GT)), so a
-    three-step DDIM has to reproduce the ground-truth curve.  A random network cannot do
-    that, and its output still decodes to a finite curve inside the corridor.
+    It returns the label exactly: the clean latent state of the next sampling frame,
+    ``Norm_L(F^{-1}_{P, lambda_{t'}}(GT))``.  The chain changes frames only through the
+    network, so a perfect network must reproduce the ground-truth curve at the end.
     """
 
     def __init__(self, process, batch):
@@ -488,14 +516,12 @@ class _GTOracle:
         self.gt = batch.trajectory_gt.detach()
         self.polys = batch.polys()
 
-    def __call__(self, u_t, x_t, t, progress, occupancy, sdf, start_goal, map_meta, mask):
-        process = self.process
-        lam = process.lambda_and_progress(t)[0].to(x_t.dtype).reshape(-1)
-        q0 = process.standardise(inverse(self.gt, self.polys, lam=lam))
-        q = process.standardise(inverse(x_t, self.polys, lam=lam))
-        abar = process.diffusion.alphas_cumprod.to(device=x_t.device, dtype=x_t.dtype)
-        a = abar[t].view(-1, 1, 1)
-        return (q - a.sqrt() * q0) / (1.0 - a).sqrt()
+    def __call__(self, u_t, x_t, t, progress, occupancy, sdf, start_goal, map_meta, mask,
+                 *, t_next=None, progress_next=None):
+        if t_next is None:
+            raise AssertionError("the time-varying chain must ask for the next frame")
+        lam_next = self.process.lambda_and_progress(t_next)[0].to(u_t.dtype).reshape(-1)
+        return self.process.standardise(inverse(self.gt, self.polys, lam=lam_next))
 
 def run_preflight(model, process, trainer, batches, *, cfg, latent_scaler, gauge_scaler,
                   schedule, seed: int, out_dir, audit_dirs, steps: int = 3,
@@ -577,13 +603,8 @@ def run_preflight(model, process, trainer, batches, *, cfg, latent_scaler, gauge
     record(f"ddim:untrained model returns a finite trajectory [{label0}]",
            random_ok, random_detail)
 
-    # A perfect denoiser must recover the GT latent in the last sampling frame: the chain
-    # keeps one frame, so the last frame's decode is the only one that has to match.  The
-    # terminal lambda=1 decode is reported separately as the frame gap it really is.
-    # The sampler walks the reversed sequence, so its last model call is [-2] there.
-    last_step = int(
-        torch.linspace(0, process.num_timesteps - 1, int(steps) + 1).round().long().flip(0)[-2]
-    )
+    # The last sampling step labels the frame lambda_0 = 1, so a perfect predictor must
+    # decode to the ground-truth curve with no residual frame gap.
     for target in batches:
         target = target.to(device)
         oracle = _GTOracle(process, target)
@@ -593,20 +614,14 @@ def run_preflight(model, process, trainer, batches, *, cfg, latent_scaler, gauge
                 oracle, process, target, polys_t, steps=steps,
                 generator=generator, restore_endpoints=False,
             )
-            lam_last, _ = process.lambda_and_progress(
-                torch.full((target.batch,), last_step, dtype=torch.long, device=device)
-            )
-            z_last = process.unstandardise(exact.q0)
-            recovered = forward(z_last, polys_t, lam_last.to(z_last.dtype).reshape(-1))
+            recovered = process.decode(exact.q0, polys_t)
         drift = float((recovered - target.trajectory_gt).abs().max())
-        frame_gap = float((exact.trajectory - target.trajectory_gt).abs().max())
         label_t = (f"{int(target.map_occ.shape[-2])}x{int(target.map_occ.shape[-1])}"
                    f"@{float(target.map_meta.resolution):g}m")
-        record(f"ddim:{steps}-step oracle recovers the GT latent [{label_t}]",
+        record(f"ddim:{steps}-step oracle recovers the GT curve [{label_t}]",
                drift <= 1e-4 and int(exact.steps) == int(steps),
-               {"max_abs_latent_drift_m": drift, "lambda1_frame_gap_m": frame_gap,
-                "last_step_t": last_step, "lambda_last": float(lam_last[0]),
-                "steps": int(exact.steps)})
+               {"max_abs_decode_drift_m": drift, "last_step_t": 0,
+                "last_lambda": 1.0, "steps": int(exact.steps)})
 
     with torch.no_grad():
         for points in (128, 256):
@@ -717,7 +732,7 @@ def main(argv=None) -> int:
     trainer = TrajectoryTrainer(model, process, training, device=str(device))
     if args.resume:
         state = torch.load(args.resume, map_location=device, weights_only=False)
-        trainer.model.load_state_dict(state["model"])
+        _load_weights(trainer.model, state, args.resume)
         print(f"resumed weights from {args.resume}", flush=True)
 
     train_ds = MazeTrajectoryDataset(train_dirs)

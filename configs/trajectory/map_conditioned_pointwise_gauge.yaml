@@ -54,8 +54,11 @@ gauge:
   gauge_input_scaler: true
 
 loss:
-  # the clean target and every real-space loss live in the current step's frame
+  # The label is the clean state of the NEXT sampling step, in that step's frame: the
+  # network performs the frame change and the sampler never calls the inverse map.
   target_mode: time_varying
+  # Sampling steps the labels are drawn from; keep it equal to the sampler's --ddim-steps.
+  train_steps: 50
   epsilon_weight: 1.0
   gt_weight: 0.1
   map_weight: 0.1

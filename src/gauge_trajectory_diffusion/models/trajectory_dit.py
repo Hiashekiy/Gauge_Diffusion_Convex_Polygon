@@ -30,14 +30,45 @@ class ConditionEmbedding(nn.Module):
             nn.Linear(time_dim, dim), nn.SiLU(), nn.Linear(dim, dim)
         )
         self.gauge_mlp = nn.Sequential(nn.Linear(1, dim), nn.SiLU(), nn.Linear(dim, dim))
+        # Keyed conditioning for the label's own frame.  Both maps start at zero so a
+        # checkpoint trained on one frame keeps its exact behaviour when they are unused.
+        self.next_time_mlp = nn.Sequential(
+            nn.Linear(time_dim, dim), nn.SiLU(), nn.Linear(dim, dim)
+        )
+        self.next_gauge_mlp = nn.Sequential(nn.Linear(1, dim), nn.SiLU(), nn.Linear(dim, dim))
+        for mlp in (self.next_time_mlp, self.next_gauge_mlp):
+            nn.init.zeros_(mlp[-1].weight)
+            nn.init.zeros_(mlp[-1].bias)
 
-    def forward(self, t: torch.Tensor, progress: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        t: torch.Tensor,
+        progress: torch.Tensor,
+        *,
+        t_next: torch.Tensor | None = None,
+        progress_next: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if t.dim() != 1:
             raise ValueError(f"t must be (B,), got {tuple(t.shape)}")
         if progress.shape != t.shape:
             raise ValueError(f"progress must be {tuple(t.shape)}, got {tuple(progress.shape)}")
         pe = sinusoidal_1d(t.to(torch.float32), self.time_dim).to(progress.dtype)
-        return self.time_mlp(pe) + self.gauge_mlp(progress.unsqueeze(-1))
+        out = self.time_mlp(pe) + self.gauge_mlp(progress.unsqueeze(-1))
+        if t_next is None and progress_next is None:
+            return out
+        if t_next is None or progress_next is None:
+            raise ValueError("t_next and progress_next must be given together")
+        if t_next.shape != t.shape or progress_next.shape != t.shape:
+            raise ValueError(
+                f"t_next and progress_next must be {tuple(t.shape)}, got "
+                f"{tuple(t_next.shape)} and {tuple(progress_next.shape)}"
+            )
+        pe_next = sinusoidal_1d(t_next.to(torch.float32), self.time_dim).to(progress.dtype)
+        return (
+            out
+            + self.next_time_mlp(pe_next)
+            + self.next_gauge_mlp(progress_next.unsqueeze(-1))
+        )
 
 
 class DiTBlock(nn.Module):
@@ -115,6 +146,9 @@ class TrajectoryDiT(nn.Module):
         t: torch.Tensor,
         progress: torch.Tensor,
         context: torch.Tensor,
+        *,
+        t_next: torch.Tensor | None = None,
+        progress_next: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if tokens.dim() != 3 or tokens.shape[-1] != self.hidden:
             raise ValueError(
@@ -124,7 +158,9 @@ class TrajectoryDiT(nn.Module):
             raise ValueError(
                 f"context must be (B, M, {self.hidden}), got {tuple(context.shape)}"
             )
-        cond = self.cond(t, progress).to(tokens.dtype)
+        cond = self.cond(
+            t, progress, t_next=t_next, progress_next=progress_next
+        ).to(tokens.dtype)
         h = tokens
         for block in self.blocks:
             h = block(h, cond, context)

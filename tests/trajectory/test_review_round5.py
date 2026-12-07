@@ -1,9 +1,9 @@
 """Round-5 regression tests: the time-varying objective, its losses and its sampler.
 
 Every case pins one clause of the review plan: the smoothness term must match the GT
-second difference instead of penalising curvature, all real-space terms must share the
-prediction decoded at lambda_t, and the sampler must keep one latent frame without any
-projection, clipping or silent recovery.
+second difference instead of penalising curvature, the label is the next sampling
+frame's clean state, and the sampler consumes that prediction without any inverse-map
+step, projection, clipping or silent recovery.
 """
 
 from __future__ import annotations
@@ -113,7 +113,9 @@ def test_second_difference_loss_accepts_the_256_point_budget():
     assert torch.isfinite(loss) and float(loss) > 0.0
 
 
-def test_real_space_terms_share_one_prediction_decoded_at_lambda_t(process, tiny_model, batch):
+def test_real_space_terms_decode_the_prediction_in_the_labels_frame(
+    monkeypatch, process, tiny_model, batch
+):
     calls: list[float] = []
     original = process_module.forward
 
@@ -121,15 +123,21 @@ def test_real_space_terms_share_one_prediction_decoded_at_lambda_t(process, tiny
         calls.append(float(torch.as_tensor(lam, dtype=z.dtype).reshape(-1)[0]))
         return original(z, polys, lam)
 
-    process_module.forward = counting_forward
-    try:
-        out = process.training_losses(tiny_model, batch)
-    finally:
-        process_module.forward = original
-    # One call decodes the network input x_t, one decodes the physical prediction that
-    # all three real-space terms share. Both must sit in the same frame.
+    monkeypatch.setattr(
+        process, "draw_step_pair",
+        lambda like, **_: (torch.full((like.shape[0],), 300), torch.full((like.shape[0],), 280)),
+    )
+    monkeypatch.setattr(process_module, "forward", counting_forward)
+    out = process.training_losses(tiny_model, batch)
+    lam_t = float(process.lambda_and_progress(torch.tensor([300]))[0][0])
+    lam_next = float(process.lambda_and_progress(torch.tensor([280]))[0][0])
+    # One call builds the network input x_t, one decodes the prediction the three
+    # real-space terms share. The second sits in the label's frame, which is the next
+    # sampling time and therefore a tighter gauge.
     assert len(calls) == 2
-    assert calls[0] == calls[1]
+    assert calls[0] == pytest.approx(lam_t, rel=1e-6)
+    assert calls[1] == pytest.approx(lam_next, rel=1e-6)
+    assert calls[1] < calls[0]
     assert out["target_mode"] == "time_varying"
     weighted = sum(out[key] for key in out if key.endswith("_weighted"))
     assert torch.allclose(weighted, out["loss"])
@@ -211,3 +219,64 @@ def test_sample_dispatches_on_the_process_mode(monkeypatch, process, tiny_model,
 def test_the_time_varying_chain_refuses_stochastic_eta(process, tiny_model, batch):
     with pytest.raises(SamplingError):
         sample_module.sample(tiny_model, process, batch, batch.polys(), steps=3, eta=0.5)
+
+def _label_model(process, batch):
+    """A network that returns the exact next-frame label."""
+
+    def call(u_t, x_t, t, progress, occupancy, sdf, start_goal, geom, mask,
+             *, t_next=None, progress_next=None):
+        if t_next is None:
+            raise AssertionError("training must say which frame it is labelling")
+        lam_next = process.lambda_and_progress(t_next)[0].to(u_t.dtype).reshape(-1)
+        return process.standardise(inverse(batch.trajectory_gt, batch.polys(), lam=lam_next))
+
+    return call
+
+
+def test_an_exact_next_frame_prediction_drives_every_term_to_zero(monkeypatch, process, batch):
+    monkeypatch.setattr(
+        process, "draw_step_pair",
+        lambda like, **_: (torch.full((like.shape[0],), 400), torch.full((like.shape[0],), 320)),
+    )
+    out = process.training_losses(_label_model(process, batch), batch)
+    assert float(out["loss_epsilon"]) < 1e-5
+    assert float(out["loss_gt"]) < 1e-4
+    assert float(out["loss_smooth"]) < 1e-4
+    assert float(out["loss_map"]) >= 0.0
+
+
+def test_the_sampler_reads_the_network_output_as_the_next_frames_state(process, batch):
+    target = process.standardise(inverse(batch.trajectory_gt, batch.polys(), lam=1.0))
+
+    def constant(u_t, x_t, t, progress, occupancy, sdf, start_goal, geom, mask,
+                 *, t_next=None, progress_next=None):
+        return torch.ones_like(u_t) * target
+
+    result = sample_module.sample(
+        constant, process, batch, batch.polys(), steps=3, restore_endpoints=False,
+    )
+    assert torch.allclose(result.q0, target.expand_as(result.q0), atol=1e-5)
+    assert torch.allclose(result.trajectory, batch.trajectory_gt, atol=1e-4)
+
+
+def test_the_sampler_conditions_on_the_next_sampling_time(process, batch):
+    seen: list[tuple[int, int]] = []
+
+    def record(u_t, x_t, t, progress, occupancy, sdf, start_goal, geom, mask,
+               *, t_next=None, progress_next=None):
+        seen.append((int(t[0]), int(t_next[0])))
+        return torch.zeros_like(u_t)
+
+    sample_module.sample(record, process, batch, batch.polys(), steps=4)
+    schedule = process_module.ddim_schedule(process.num_timesteps, 4)
+    assert seen == list(zip(schedule[:-1].tolist(), schedule[1:].tolist()))
+
+
+def test_the_condition_embedding_rejects_half_a_pair():
+    embedding = importlib.import_module(
+        "gauge_trajectory_diffusion.models.trajectory_dit"
+    ).ConditionEmbedding(16, 8)
+    t = torch.tensor([5, 6])
+    progress = torch.tensor([0.1, 0.2])
+    with pytest.raises(ValueError):
+        embedding(t, progress, t_next=t)

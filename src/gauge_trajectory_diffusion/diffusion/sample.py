@@ -224,12 +224,13 @@ def sample_time_varying(
     generator: torch.Generator | None = None,
     restore_endpoints: bool = True,
 ) -> SampleResult:
-    """DDIM with a time-varying decode and one shared latent frame.
+    """DDIM whose network call predicts the next frame's clean state.
 
     Every step feeds its noisy sample through ``F_{P, lambda_t}`` so the network sees the
-    time-varying gauge input, while the update itself stays in the latent space: the next
-    step reads the estimate in the same frame, as if the two frames were equal.  The
-    terminal decode uses ``lambda_0 = 1``, whose forward map cannot leave the corridor.
+    time-varying gauge input, and the network returns ``q0_next`` in the frame of the next
+    sampling time.  The sampler re-noises that estimate and never calls the inverse map,
+    which is what makes the frame change a learned step instead of a domain test.  The
+    last step targets ``lambda_0 = 1``, so its output is the terminal trajectory.
     """
     if polygons.batch not in (1, batch.batch):
         raise SamplingError(f"polygon batch must be 1 or {batch.batch}, got {polygons.batch}")
@@ -260,15 +261,17 @@ def sample_time_varying(
     for i in range(len(seq) - 1):
         t = seq[i].expand(b).to(device)
         t_next = seq[i + 1].to(device)
+        _, progress_next = process.lambda_and_progress(t_next.expand(b))
         u_t, x_t, lam, progress = process.denoise_input(q, t, polys)
-        eps_hat = model(
+        # The network performs the frame change: its output is the next frame's clean state.
+        q0_hat = model(
             u_t, x_t, t, progress, occupancy, sdf, start_goal, batch.map_meta, mask,
+            t_next=t_next.expand(b).to(device),
+            progress_next=progress_next.to(dtype),
         )
-        a_t = abar[int(t[0])].view(1, 1, 1)
-        q0_hat = (q - (1.0 - a_t).sqrt() * eps_hat) / a_t.sqrt()
         last_q0 = q0_hat
-        # Adjacent steps share one frame, so the update never leaves the latent space and
-        # no step can fail on another frame's inverse-map domain.
+        a_t = abar[int(t[0])].view(1, 1, 1)
+        eps_hat = (q - a_t.sqrt() * q0_hat) / torch.clamp(1.0 - a_t, min=1e-8).sqrt()
         a_next = abar[int(t_next)].view(1, 1, 1)
         q = a_next.sqrt() * q0_hat + (1.0 - a_next).sqrt() * eps_hat
 

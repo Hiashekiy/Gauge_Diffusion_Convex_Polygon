@@ -68,8 +68,11 @@ class MapConditionedTrajectoryModel(nn.Module):
         start_goal: torch.Tensor,
         geom: MapGeometry,
         valid: torch.Tensor | None = None,
+        *,
+        t_next: torch.Tensor | None = None,
+        progress_next: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Predict the latent noise, ``(B, N, 2)``.
+        """Predict the next frame's latent state, ``(B, N, 2)``.
 
         ``u_t`` is the standardised Gauge state the tokens carry; ``x_phys`` is the
         *unstandardised* Gauge pre-image used for the map query.  Passing ``u_t`` here by
@@ -88,7 +91,9 @@ class MapConditionedTrajectoryModel(nn.Module):
         start = self.start_encoder(start_goal[:, 0]).unsqueeze(1)
         goal = self.goal_encoder(start_goal[:, 1]).unsqueeze(1)
         context = torch.cat([encoded["tokens"], start, goal], dim=1)
-        return self.dit(tokens, t, progress, context)
+        return self.dit(
+            tokens, t, progress, context, t_next=t_next, progress_next=progress_next
+        )
 
     # ------------------------------------------------------------- bookkeeping
     def num_parameters(self) -> int:

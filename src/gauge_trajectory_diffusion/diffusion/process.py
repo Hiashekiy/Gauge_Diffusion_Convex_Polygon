@@ -5,9 +5,10 @@ network never sees it directly:
 
     q_t --denorm--> z_t --F_{P_i, lambda_t}--> x_t --norm--> u_t
 
-and the prediction target stays the latent ``eps``.  Nothing about the Gaussian process
-changes between the pentagram experiment and this one; only the per-point polygon and
-the map conditioning are new.
+and the network predicts the clean state of the NEXT sampling step in that step's own
+frame, ``q0_next = Norm_L(F^{-1}_{P, lambda_{t'}}(X_GT))``.  The noise is what the estimate
+implies about ``q_t``, so the sampler re-noises without a second call and the frame change
+happens inside the network rather than in the inverse map.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from dataclasses import dataclass, field
 
 import torch
 
+from gauge_polygon_star.diffusion.ddim import ddim_timesteps
 from gauge_polygon_star.diffusion.gauge_schedule import GaugeSchedule
 from gauge_polygon_star.models.normalization import CoordScaler
 
@@ -34,6 +36,15 @@ class ProcessError(ValueError):
     """Raised when the diffusion chain is asked to run with inconsistent settings."""
 
 
+def ddim_schedule(num_timesteps: int, steps: int) -> torch.Tensor:
+    """The sampling times a run of ``steps`` DDIM steps visits, strictly decreasing.
+
+    Training supervises consecutive entries of this schedule, so a label the trainer
+    builds is exactly one the sampler will ask for.
+    """
+    return ddim_timesteps(int(num_timesteps), int(steps))
+
+
 @dataclass
 class LossConfig:
     epsilon_weight: float = 1.0
@@ -48,6 +59,7 @@ class LossConfig:
     huber_delta: float = 1.0
     smoothness_weight: float = 0.0
     smoothness_beta: float = 1.0
+    train_steps: int = 50
 
     @property
     def required_clearance(self) -> float:
@@ -76,6 +88,7 @@ class LossConfig:
             target_mode=str(block.get("target_mode", "time_varying")),
             smoothness_weight=float(block.get("smoothness_weight", 0.0)),
             smoothness_beta=float(block.get("smoothness_beta", 1.0)),
+            train_steps=int(block.get("train_steps", 50)),
         )
 
     def validate(self) -> None:
@@ -259,6 +272,25 @@ class TrajectoryDiffusionProcess:
             eps = eps.to(device)
         return t, eps
 
+    def draw_step_pair(
+        self,
+        like: torch.Tensor,
+        *,
+        steps: int | None = None,
+        generator: torch.Generator | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """``(t, t_next)``: a sampling time and the one that follows it.
+
+        Both entries come from ``ddim_schedule``, so ``t_next`` is a time the sampler really
+        visits after ``t``.  The last entry is never a start, because it has no successor.
+        """
+        count = int(steps if steps is not None else self.losses.train_steps)
+        schedule = ddim_schedule(self.num_timesteps, count)
+        pairs = torch.stack([schedule[:-1], schedule[1:]], dim=-1)
+        index = torch.randint(pairs.shape[0], (like.shape[0],), generator=generator)
+        chosen = pairs[index.to(pairs.device)]
+        return chosen[:, 0].to(like.device), chosen[:, 1].to(like.device)
+
     # ----------------------------------------------------------------- losses
     def training_losses(self, model, batch, generator: torch.Generator | None = None) -> dict:
         """One training step's losses.  Computes no gradient step — the caller decides."""
@@ -269,10 +301,17 @@ class TrajectoryDiffusionProcess:
         z0_static = self.encode_target(batch)
         t, eps = self.draw_noise(b, n, z0_static, generator)
         tv_target = self.losses.target_mode == "time_varying"
+        t_next = None
+        progress_next = None
         if tv_target:
-            # The clean target lives in the frame of the current step: F_{P, lambda_t}^{-1}.
-            lam_target, _ = self.lambda_and_progress(t)
-            z0 = inverse(batch.trajectory_gt, polys, lam=lam_target.to(z0_static.dtype).reshape(-1))
+            # The label is the clean state of the next sampling step, in that step's frame.
+            # The network therefore learns the frame change itself and the sampler never
+            # has to call the inverse map.
+            t, t_next = self.draw_step_pair(t, generator=generator)
+            lam_next, progress_next = self.lambda_and_progress(t_next)
+            z0 = inverse(
+                batch.trajectory_gt, polys, lam=lam_next.to(z0_static.dtype).reshape(-1)
+            )
         else:
             z0 = z0_static
         q0 = self.standardise(z0)
@@ -284,7 +323,7 @@ class TrajectoryDiffusionProcess:
                 batch, mask, lam, t, "network input",
                 {"q_t": q_t, "z_t": self.unstandardise(q_t), "x_t": x_t, "u_t": u_t},
             ))
-        eps_hat = model(
+        out = model(
             u_t,
             x_t,
             t,
@@ -294,20 +333,31 @@ class TrajectoryDiffusionProcess:
             batch.start_goal,
             batch.map_meta,
             mask,
+            t_next=t_next,
+            progress_next=progress_next,
         )
-        if not torch.isfinite(eps_hat).all():
+        if not torch.isfinite(out).all():
             raise LossNotFinite(self._explain_non_finite(
                 batch, mask, lam, t, "network output (inputs were finite)",
-                {"q_t": q_t, "x_t": x_t, "u_t": u_t, "eps_hat": eps_hat},
+                {"q_t": q_t, "x_t": x_t, "u_t": u_t, "out": out},
             ))
 
+        if tv_target:
+            # The head predicts the next frame's clean latent state; the noise is whatever
+            # that estimate implies about q_t.  The real-space terms decode the prediction
+            # in the label's frame, so all three supervise one geometry.
+            q0_hat = out
+            a_t = self.diffusion.alphas_cumprod.to(device=q_t.device, dtype=q_t.dtype)[t]
+            a_t = a_t.view(-1, 1, 1)
+            eps_hat = (q_t - a_t.sqrt() * q0_hat) / torch.clamp(1.0 - a_t, min=1e-8).sqrt()
+            z0_hat = self.unstandardise(q0_hat)
+            x_at_t = forward(z0_hat, polys, lam_next)
+        else:
+            eps_hat = out
+            q0_hat = predict_q0(self.diffusion, q_t, t, eps_hat)
+            z0_hat = self.unstandardise(q0_hat)
+            x_at_t = forward(z0_hat, polys, lam=1.0)
         loss_eps = epsilon_mse(eps_hat, eps, mask)
-        q0_hat = predict_q0(self.diffusion, q_t, t, eps_hat)
-        z0_hat = self.unstandardise(q0_hat)
-        # One physical prediction, used by all three real-space terms.  Decoding the GT
-        # and smoothness terms through lambda = 1 while the map term used lambda_t would
-        # supervise three different geometries.
-        x_at_t = forward(z0_hat, polys, lam) if tv_target else forward(z0_hat, polys, lam=1.0)
         weight = self.snr_weight(t) if self.losses.snr_weighting else None
         loss_gt = trajectory_huber(
             x_at_t, batch.trajectory_gt, mask, weight=weight, delta=self.losses.huber_delta

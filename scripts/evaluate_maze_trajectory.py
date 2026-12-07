@@ -196,6 +196,13 @@ def main(argv=None) -> int:
     ctor = inspect.signature(MapConditionedTrajectoryModel.__init__).parameters
     model_kwargs = {k: v for k, v in state["model_config"].items() if k in ctor}
     model = MapConditionedTrajectoryModel(**model_kwargs)
+    if state.get("label_kind", "epsilon") != (
+            "next_frame_q0" if str(args.target_mode) == "time_varying" else "epsilon"):
+        raise SystemExit(
+            f"{args.checkpoint} predicts {state.get('label_kind', 'epsilon')!r} but "
+            f"--target-mode resolves to {args.target_mode!r}; sampling it this way would "
+            "decode a different quantity."
+        )
     model.load_state_dict(state["model"])
     model.eval()
     process = build_process(state, target_mode=args.target_mode)
