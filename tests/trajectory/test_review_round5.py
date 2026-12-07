@@ -2,8 +2,8 @@
 
 Every case pins one clause of the review plan: the smoothness term must match the GT
 second difference instead of penalising curvature, all real-space terms must share the
-prediction decoded at lambda_t, and the sampler must re-encode between frames without
-any projection or silent recovery.
+prediction decoded at lambda_t, and the sampler must keep one latent frame without any
+projection, clipping or silent recovery.
 """
 
 from __future__ import annotations
@@ -14,12 +14,10 @@ import importlib
 import pytest
 import torch
 
-from gauge_polygon_star.geometry import gauge_torch
-
 process_module = importlib.import_module("gauge_trajectory_diffusion.diffusion.process")
 sample_module = importlib.import_module("gauge_trajectory_diffusion.diffusion.sample")
 from gauge_trajectory_diffusion.diffusion.process import LossConfig, _gt_second_difference_loss
-from gauge_trajectory_diffusion.diffusion.sample import RewrapError, SampleResult, SamplingError
+from gauge_trajectory_diffusion.diffusion.sample import SampleResult, SamplingError
 from gauge_trajectory_diffusion.geometry.pointwise_gauge import forward, inverse
 
 
@@ -166,28 +164,20 @@ def test_adjacent_frames_round_trip_to_the_same_physical_curve(process, batch):
         assert torch.allclose(x_next, x, atol=1e-4)
 
 
-def test_terminal_lambda_one_decode_is_a_frame_change_only(process, batch):
+def test_terminal_decode_is_the_lambda_one_forward_map(process, batch):
     polys = batch.polys()
-    gt = batch.trajectory_gt
-    lam, _ = process.lambda_and_progress(torch.full((batch.batch,), 40))
-    x_at_t = forward(inverse(gt, polys, lam=lam), polys, lam)
-    final = sample_module._terminal_decode(
-        x_at_t, polys, torch.tensor([40]), torch.tensor([0]), lam
-    )
-    assert torch.allclose(final, x_at_t, atol=1e-5)
+    q0 = process.standardise(inverse(batch.trajectory_gt, polys, lam=1.0))
+    final = process.decode(q0, polys)
+    assert torch.allclose(final, batch.trajectory_gt, atol=1e-4)
 
 
-def test_a_failed_rewrap_raises_instead_of_projecting(monkeypatch, process, tiny_model, batch):
-    def rejecting_inverse(*args, **kwargs):
-        raise gauge_torch.InverseMapDomainError("outside the expanded inverse-map domain")
+def test_sampling_never_calls_the_inverse_map(monkeypatch, process, tiny_model, batch):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("the sampler must not call the inverse map")
 
-    monkeypatch.setattr(sample_module, "inverse", rejecting_inverse)
-    polys = batch.polys()
-    with pytest.raises(RewrapError) as info:
-        sample_module.sample(tiny_model, process, batch, polys, steps=3)
-    message = str(info.value)
-    assert "failing samples" in message
-    assert "minimum inverse denominator" in message
+    monkeypatch.setattr(process_module, "inverse", forbidden)
+    result = sample_module.sample(tiny_model, process, batch, batch.polys(), steps=3)
+    assert torch.isfinite(result.trajectory).all()
 
 
 def test_no_projection_or_silent_recovery_survives_in_the_sampler():

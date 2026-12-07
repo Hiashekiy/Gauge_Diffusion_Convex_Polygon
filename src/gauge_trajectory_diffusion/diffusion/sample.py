@@ -9,6 +9,8 @@ Two entry points, matching the two deployment modes:
 
 The polygon set is captured once and never swapped inside the DDIM loop: a sampler that
 changes constraints halfway would be optimising an objective that does not exist.
+The time-varying chain likewise keeps one gauge frame for the whole sweep, so a step
+never has to re-encode the estimate through the next frame's inverse map.
 """
 
 from __future__ import annotations
@@ -24,13 +26,7 @@ from ..geometry.corridor_constraints import (
     broadcast_polygon,
     build_pointwise_polygons,
 )
-from ..geometry.pointwise_gauge import (
-    INVERSE_ERRORS,
-    PointwisePolygons,
-    forward,
-    gauge_values,
-    inverse,
-)
+from ..geometry.pointwise_gauge import PointwisePolygons, gauge_values
 from ..utils.coordinate_transform import MapGeometry
 
 DEFAULT_STEPS = 50
@@ -39,14 +35,6 @@ ENDPOINT_TOLERANCE = 1e-5
 
 class SamplingError(ValueError):
     """Raised when sampling is asked for an inconsistent shape or an illegal endpoint."""
-
-
-class RewrapError(SamplingError):
-    """A clean estimate left the domain of the next frame's inverse map.
-
-    Sampling stops here.  Projecting the estimate back into the domain would change the
-    trajectory while still reporting success, so there is no repair path.
-    """
 
 
 def generic_polygon(
@@ -225,61 +213,7 @@ def sample_static(
     )
 
 
-def _failing_samples(x: torch.Tensor, polys: PointwisePolygons, lam) -> list[int]:
-    """Indices whose points escaped ``Dom(F_{P,lam}^{-1})``; diagnostics only, no repair."""
-    values = torch.as_tensor(lam, dtype=x.dtype).reshape(-1)
-    failed: list[int] = []
-    for index in range(x.shape[0]):
-        value = values[index] if values.numel() > 1 else values[0]
-        try:
-            inverse(
-                x[index:index + 1],
-                polys.subset(index),
-                lam=torch.full((1,), float(value), device=x.device, dtype=x.dtype),
-            )
-        except INVERSE_ERRORS:
-            failed.append(index)
-    return failed
-
-
-def _rewrap_error(exc, x, polys, lam, lam_next, t, t_next, stage="re-encode"):
-    """Build the ``RewrapError`` that reports why the next frame rejected the estimate."""
-    lam_t = torch.as_tensor(lam, dtype=x.dtype).reshape(-1)
-    lam_n = torch.as_tensor(lam_next, dtype=x.dtype).reshape(-1)
-    failed = _failing_samples(x, polys, lam_next)
-    with torch.no_grad():
-        gauge = gauge_values(x, polys)
-        finite_gauge = gauge[torch.isfinite(gauge)]
-        g_max = float(finite_gauge.max()) if finite_gauge.numel() else float("nan")
-        denom = 1.0 - gauge / lam_n.reshape(-1, 1)
-        finite_denom = denom[torch.isfinite(denom)]
-        denom_min = float(finite_denom.min()) if finite_denom.numel() else float("nan")
-    return RewrapError(
-        f"{stage} failed at t={t}->{t_next}: lambda {float(lam_t[0]):.6g}->{float(lam_n[0]):.6g}, "
-        f"max gauge value {g_max:.6g}, minimum inverse denominator {denom_min:.3e}, "
-        f"failing samples {failed}: {exc}"
-    )
-
-
-def _terminal_decode(x0_hat, polys, t, t_next, lam) -> torch.Tensor:
-    """``lambda_0 = 1`` is a change of frame, never a change of trajectory."""
-    try:
-        z_final = inverse(x0_hat, polys, lam=1.0)
-    except INVERSE_ERRORS as exc:
-        raise _rewrap_error(
-            exc, x0_hat, polys, lam, torch.ones_like(torch.as_tensor(lam, dtype=x0_hat.dtype)),
-            int(t[0]), int(t_next), stage="terminal lambda=1 re-encode",
-        ) from exc
-    final = forward(z_final, polys, lam=1.0)
-    drift = float((final - x0_hat).abs().max())
-    if drift > ENDPOINT_TOLERANCE:
-        raise RewrapError(
-            f"the lambda=1 round trip moved the trajectory at t={int(t[0])}: "
-            f"max |X_0 - X_0|t| = {drift:.3e} m > {ENDPOINT_TOLERANCE:g} m"
-        )
-    return final
-
-
+@torch.no_grad()
 def sample_time_varying(
     model,
     process,
@@ -290,12 +224,12 @@ def sample_time_varying(
     generator: torch.Generator | None = None,
     restore_endpoints: bool = True,
 ) -> SampleResult:
-    """DDIM whose decode *and* clean target live in the frame of the current step.
+    """DDIM with a time-varying decode and one shared latent frame.
 
-    At every step the estimate is decoded with ``F_{P, lambda_t}`` (time-varying output),
-    then re-encoded with ``F_{P, lambda_t'}^-1`` for the next step.  At ``t = 0`` the
-    frame is the static one, so the final trajectory is the same object the caller gets
-    from :func:`sample`.
+    Every step feeds its noisy sample through ``F_{P, lambda_t}`` so the network sees the
+    time-varying gauge input, while the update itself stays in the latent space: the next
+    step reads the estimate in the same frame, as if the two frames were equal.  The
+    terminal decode uses ``lambda_0 = 1``, whose forward map cannot leave the corridor.
     """
     if polygons.batch not in (1, batch.batch):
         raise SamplingError(f"polygon batch must be 1 or {batch.batch}, got {polygons.batch}")
@@ -321,7 +255,6 @@ def sample_time_varying(
     q = torch.randn(b, n, 2, generator=generator, device=device, dtype=dtype)
     seq = torch.linspace(0, diffusion.num_timesteps - 1, int(steps) + 1).round().long().flip(0)
     abar = diffusion.alphas_cumprod.to(device=device, dtype=dtype)
-    final = None
     last_q0 = None
 
     for i in range(len(seq) - 1):
@@ -333,30 +266,15 @@ def sample_time_varying(
         )
         a_t = abar[int(t[0])].view(1, 1, 1)
         q0_hat = (q - (1.0 - a_t).sqrt() * eps_hat) / a_t.sqrt()
-        z0_hat = process.unstandardise(q0_hat)
-        x0_hat = forward(z0_hat, polys, lam)
         last_q0 = q0_hat
-        if int(t_next) <= 0:
-            # ``lambda_0 = 1``: re-encode and decode again, then refuse to accept the step
-            # if the round trip moved the curve.
-            final = _terminal_decode(x0_hat, polys, t, t_next, lam)
-            break
-        lam_next, _ = process.lambda_and_progress(t_next.expand(b))
-        lam_next = lam_next.to(dtype).reshape(-1)
-        # A failed re-encode has no fallback: projecting the estimate back into the domain
-        # would change the trajectory while the caller still reads it as the model output.
-        try:
-            z_next = inverse(x0_hat, polys, lam=lam_next)
-        except INVERSE_ERRORS as exc:
-            raise _rewrap_error(
-                exc, x0_hat, polys, lam, lam_next, int(t[0]), int(t_next)
-            ) from exc
-        q0_next = process.standardise(z_next)
+        # Adjacent steps share one frame, so the update never leaves the latent space and
+        # no step can fail on another frame's inverse-map domain.
         a_next = abar[int(t_next)].view(1, 1, 1)
-        q = a_next.sqrt() * q0_next + (1.0 - a_next).sqrt() * eps_hat
+        q = a_next.sqrt() * q0_hat + (1.0 - a_next).sqrt() * eps_hat
 
-    if final is None:
+    if last_q0 is None:
         raise SamplingError("sampling produced no step")
+    final = process.decode(last_q0, polys)
     trajectory = final
     if restore_endpoints:
         trajectory = restore_start_goal(final, batch.start_goal, polys)

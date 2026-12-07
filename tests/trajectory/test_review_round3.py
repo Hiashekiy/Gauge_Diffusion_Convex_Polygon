@@ -14,12 +14,11 @@ import numpy as np
 import pytest
 import torch
 
-from gauge_polygon_star.geometry.gauge import InverseMapDomainError
 from gauge_trajectory_diffusion.data.maze_dataset import ResolutionBucketBatchSampler
 from gauge_trajectory_diffusion.data.maze_samples import PHYSICAL_FRAME, load_sample
 from gauge_trajectory_diffusion.diffusion.process import _gt_second_difference_loss
-from gauge_trajectory_diffusion.diffusion.sample import RewrapError, sample_time_varying
-from gauge_trajectory_diffusion.geometry.pointwise_gauge import PointwisePolygons
+from gauge_trajectory_diffusion.diffusion.sample import sample_time_varying
+from gauge_trajectory_diffusion.geometry.pointwise_gauge import PointwisePolygons, gauge_values
 from gauge_trajectory_diffusion.utils.coordinate_transform import MapGeometry
 from maze_pilot.coords import (
     image_halfspaces_to_physical,
@@ -87,15 +86,10 @@ def test_smoothness_loss_does_not_change_when_all_weights_scale():
     assert torch.allclose(base, scaled, atol=1e-6)
 
 
-def test_time_varying_rewrap_failure_is_not_silently_accepted(monkeypatch, process, batch, tiny_model):
-    sample_module = importlib.import_module("gauge_trajectory_diffusion.diffusion.sample")
-
-    def always_outside(*_args, **_kwargs):
-        raise InverseMapDomainError("forced outside the inverse domain")
-
-    monkeypatch.setattr(sample_module, "inverse", always_outside)
-    with pytest.raises(RewrapError):
-        sample_time_varying(tiny_model, process, batch, batch.polys(), steps=2)
+def test_time_varying_sampling_stays_inside_the_corridor(process, batch, tiny_model):
+    result = sample_time_varying(tiny_model, process, batch, batch.polys(), steps=3)
+    assert torch.isfinite(result.trajectory).all()
+    assert float(gauge_values(result.raw_trajectory, batch.polys()).detach().max()) <= 1.0 + 1e-4
 
 
 def test_curvature_metric_has_inverse_metre_units():

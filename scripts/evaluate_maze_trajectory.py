@@ -29,7 +29,6 @@ from maze_pilot.coords import physical_to_image_xy  # noqa: E402
 from gauge_trajectory_diffusion.diffusion.gauge_schedule import build_schedule  # noqa: E402
 from gauge_trajectory_diffusion.diffusion.process import LossConfig, TrajectoryDiffusionProcess  # noqa: E402
 from gauge_trajectory_diffusion.diffusion.sample import (  # noqa: E402
-    RewrapError,
     SamplingError,
     sample,
 )
@@ -221,13 +220,13 @@ def main(argv=None) -> int:
         batch = collate_maze_samples([sample_arrays(sample_data)])
         generator = torch.Generator(device="cpu").manual_seed(args.seed)
         # sample() dispatches on the process mode, so the evaluation cannot silently run
-        # a different chain from the one the checkpoint was trained with.  A sample that
-        # cannot be re-encoded, or whose endpoints cannot be restored, is a failure; the
-        # old code retried with restore_endpoints=False and still reported success.
+        # a different chain from the one the checkpoint was trained with.  A sample whose
+        # batch is malformed or whose endpoints cannot be restored is a failure; the old
+        # code retried with restore_endpoints=False and still reported success.
         try:
             result = sample(model, process, batch, batch.polys(), steps=args.ddim_steps,
                             generator=generator)
-        except (RewrapError, SamplingError) as exc:
+        except SamplingError as exc:
             print(f"  sampling failed, sample rejected: {exc}", flush=True)
             records.append({
                 "sample": directory.name, "map": sample_data.map_id,
@@ -265,11 +264,10 @@ def main(argv=None) -> int:
     )
     if ok_records:
         summary["collision_free_rate"] = float(np.mean([r["colliding_segments"] == 0 for r in ok_records]))
-        summary["endpoint_restore_success_rate"] = float(
-            np.mean([bool(r["endpoint_restored"]) for r in ok_records])
-        )
-        summary["endpoint_restore_fallback_count"] = int(
-            sum(bool(r["endpoint_restore_fallback"]) for r in ok_records)
+        # Endpoint restoration either lands or raises, so it has no failure counter; the
+        # start/goal errors above are the only honest measure of the restored endpoints.
+        summary["samples_with_endpoint_restore"] = int(
+            sum(bool(r.get("endpoint_restored")) for r in ok_records)
         )
     summary["n"] = len(records)
     summary["n_ok"] = len(ok_records)

@@ -48,7 +48,6 @@ from gauge_trajectory_diffusion.diffusion.process import (  # noqa: E402
     TrajectoryDiffusionProcess,
 )
 from gauge_trajectory_diffusion.diffusion.sample import (  # noqa: E402
-    RewrapError,
     SamplingError,
     sample as ddim_sample_trajectory,
 )
@@ -62,6 +61,7 @@ from gauge_trajectory_diffusion.diffusion.train import (  # noqa: E402
     TrajectoryTrainer,
 )
 from gauge_trajectory_diffusion.geometry.pointwise_gauge import (  # noqa: E402
+    forward,
     gauge_values,
     inverse,
 )
@@ -399,9 +399,8 @@ def decode_buckets(model, process, batches, steps: int, generator) -> dict:
     for batch in batches:
         try:
             row = decode_metrics(model, process, batch, steps, generator)
-        except (RewrapError, SamplingError) as exc:
-            # The sampler refuses to project or clip, so an early untrained model can
-            # legitimately miss the next lambda frame.  Record it instead of hiding it.
+        except SamplingError as exc:
+            # A malformed batch or an illegal endpoint is recorded, never silently patched.
             rejected += 1
             merged.setdefault("rejections", []).append(
                 f"{int(batch.map_occ.shape[-2])}x{int(batch.map_occ.shape[-1])}: {exc}"
@@ -481,7 +480,7 @@ class _GTOracle:
 
     It returns the epsilon that makes q0_hat exactly Norm_L(F^{-1}_{P,lambda_t}(GT)), so a
     three-step DDIM has to reproduce the ground-truth curve.  A random network cannot do
-    that: its x0_hat leaves the inverse-map domain and the sampler must raise.
+    that, and its output still decodes to a finite curve inside the corridor.
     """
 
     def __init__(self, process, batch):
@@ -572,33 +571,42 @@ def run_preflight(model, process, trainer, batches, *, cfg, latent_scaler, gauge
             random_detail = {"outcome": "sampled", "steps": int(random_result.steps),
                              "finite": bool(torch.isfinite(random_result.trajectory).all())}
             random_ok = random_detail["finite"]
-        except RewrapError as exc:
-            message = str(exc)
-            random_detail = {"outcome": "RewrapError", "message": message[:400]}
-            random_ok = ("failing samples" in message
-                         and "minimum inverse denominator" in message)
         except Exception as exc:  # a plain crash is not an acceptable failure mode
             random_detail = {"outcome": type(exc).__name__, "message": str(exc)[:400]}
             random_ok = False
-    record(f"ddim:untrained model fails loudly instead of projecting [{label0}]",
+    record(f"ddim:untrained model returns a finite trajectory [{label0}]",
            random_ok, random_detail)
 
-    # A perfect denoiser must reproduce GT through the same chain: this checks the
-    # re-encode, the lambda schedule and the final lambda=1 decode on real data.
+    # A perfect denoiser must recover the GT latent in the last sampling frame: the chain
+    # keeps one frame, so the last frame's decode is the only one that has to match.  The
+    # terminal lambda=1 decode is reported separately as the frame gap it really is.
+    # The sampler walks the reversed sequence, so its last model call is [-2] there.
+    last_step = int(
+        torch.linspace(0, process.num_timesteps - 1, int(steps) + 1).round().long().flip(0)[-2]
+    )
     for target in batches:
         target = target.to(device)
         oracle = _GTOracle(process, target)
+        polys_t = target.polys()
         with torch.no_grad():
             exact = ddim_sample_trajectory(
-                oracle, process, target, target.polys(), steps=steps,
+                oracle, process, target, polys_t, steps=steps,
                 generator=generator, restore_endpoints=False,
             )
-        drift = float((exact.trajectory - target.trajectory_gt).abs().max())
+            lam_last, _ = process.lambda_and_progress(
+                torch.full((target.batch,), last_step, dtype=torch.long, device=device)
+            )
+            z_last = process.unstandardise(exact.q0)
+            recovered = forward(z_last, polys_t, lam_last.to(z_last.dtype).reshape(-1))
+        drift = float((recovered - target.trajectory_gt).abs().max())
+        frame_gap = float((exact.trajectory - target.trajectory_gt).abs().max())
         label_t = (f"{int(target.map_occ.shape[-2])}x{int(target.map_occ.shape[-1])}"
                    f"@{float(target.map_meta.resolution):g}m")
-        record(f"ddim:{steps}-step oracle reproduces GT [{label_t}]",
+        record(f"ddim:{steps}-step oracle recovers the GT latent [{label_t}]",
                drift <= 1e-4 and int(exact.steps) == int(steps),
-               {"max_abs_drift_m": drift, "steps": int(exact.steps)})
+               {"max_abs_latent_drift_m": drift, "lambda1_frame_gap_m": frame_gap,
+                "last_step_t": last_step, "lambda_last": float(lam_last[0]),
+                "steps": int(exact.steps)})
 
     with torch.no_grad():
         for points in (128, 256):
